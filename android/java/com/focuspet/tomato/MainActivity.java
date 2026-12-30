@@ -3,16 +3,11 @@ package com.focuspet.tomato;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlarmManager;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.media.AudioAttributes;
-import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
@@ -33,9 +28,7 @@ import android.widget.Toast;
  */
 public class MainActivity extends Activity {
 
-    public static final String CH_ID = "focus_timer";
     public static final int ALARM_REQ = 4211;
-    public static final int NOTIFY_ID = 1001;
     private static final int REQ_NOTIF = 1001;
 
     private WebView web;
@@ -50,6 +43,8 @@ public class MainActivity extends Activity {
         w.setNavigationBarColor(Color.parseColor("#0A0C10"));
 
         createChannel();
+        // 新会话开始：清掉上次会话遗留的提醒，通知栏不跨会话堆积
+        NotificationHelper.clearAll(this);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0A0C10"));
@@ -93,16 +88,7 @@ public class MainActivity extends Activity {
 
     /* ---------------- 通知渠道 ---------------- */
     private void createChannel() {
-        if (Build.VERSION.SDK_INT < 26) return;
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
-        NotificationChannel ch = new NotificationChannel(CH_ID, "专注提醒", NotificationManager.IMPORTANCE_HIGH);
-        ch.setDescription("番茄钟到点提醒");
-        ch.enableVibration(true);
-        ch.setVibrationPattern(new long[]{0, 260, 140, 260});
-        ch.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
-        nm.createNotificationChannel(ch);
+        NotificationHelper.ensureChannel(this);
     }
 
     /* ---------------- 闹钟 ---------------- */
@@ -144,39 +130,7 @@ public class MainActivity extends Activity {
 
     /* ---------------- 通知 ---------------- */
     public void showNotification(String title, String body) {
-        createChannel();
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
-
-        Intent open = new Intent(this, MainActivity.class);
-        open.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent cpi = PendingIntent.getActivity(this, 7, open, flags);
-
-        Notification.Builder b;
-        if (Build.VERSION.SDK_INT >= 26) {
-            b = new Notification.Builder(this, CH_ID);
-        } else {
-            b = new Notification.Builder(this);
-            b.setPriority(Notification.PRIORITY_HIGH);
-        }
-        b.setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle(title == null ? "番茄宠物" : title)
-                .setContentText(body == null ? "" : body)
-                .setStyle(new Notification.BigTextStyle().bigText(body == null ? "" : body))
-                .setAutoCancel(true)
-                .setContentIntent(cpi)
-                .setWhen(System.currentTimeMillis())
-                .setShowWhen(true);
-        if (Build.VERSION.SDK_INT < 26) {
-            b.setDefaults(Notification.DEFAULT_SOUND | Notification.DEFAULT_VIBRATE);
-        }
-        try {
-            nm.notify(NOTIFY_ID, b.build());
-        } catch (SecurityException e) {
-            // 用户拒绝了通知权限，静默失败
-        }
+        NotificationHelper.show(this, title, body);
     }
 
     /* ---------------- 震动 / 常亮 / 轻提示 ---------------- */

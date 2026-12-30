@@ -9,6 +9,7 @@
  * 0. 常量表
  * ---------------------------------------------------------- */
 const STORE_KEY = 'focuspet.state.v1';
+const STATE_VERSION = 1;                    // 存档结构版本：改结构时 +1 并在 MIGRATIONS 里补一条
 const C = 2 * Math.PI * 96;                 // 圆环周长
 const DAY = 86400000;
 
@@ -59,7 +60,7 @@ const TITLES = [
 /** 默认状态 */
 function defaultState() {
   return {
-    v: 1,
+    v: STATE_VERSION,
     createdAt: Date.now(),
     settings: {
       focus: 25, short: 5, long: 15, longEvery: 4,
@@ -89,6 +90,33 @@ function defaultState() {
 /* ------------------------------------------------------------
  * 1. 状态
  * ---------------------------------------------------------- */
+
+/**
+ * 存档迁移骨架
+ * 键 = 存档里的版本号，函数负责把它升到「键 + 1」并返回新对象。
+ * 只是新增字段不需要迁移（下面的默认值合并会补齐），
+ * 改字段含义、拆分/合并数据时才在这里补一条。
+ */
+const MIGRATIONS = {
+  // 0: (d) => d,   // v0 → v1
+};
+
+/** 把任意版本的存档逐级升到 STATE_VERSION；未来版本（更高 v）原样保留 */
+function migrate(d) {
+  if (!d || typeof d !== 'object') return d;
+  let v = Math.floor(Number(d.v) || 0);
+  while (v < STATE_VERSION) {
+    const up = MIGRATIONS[v];
+    if (typeof up === 'function') {
+      try { d = up(d) || d; }
+      catch (e) { console.warn(`存档迁移 v${v} → v${v + 1} 失败，跳过`, e); }
+    }
+    v += 1;
+    d.v = v;
+  }
+  return d;
+}
+
 let S = load();
 let petSig = '';
 
@@ -96,7 +124,7 @@ function load() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return defaultState();
-    const d = JSON.parse(raw);
+    const d = migrate(JSON.parse(raw));
     const base = defaultState();
     return {
       ...base, ...d,
@@ -280,13 +308,8 @@ function resetTimer() {
 
 function skipSession() {
   const t = S.timer;
-  if (t.mode === 'focus') {
-    toast('已跳过本次专注（不计分）');
-    t.round = t.round; // 保持轮次
-    nextMode(false);
-  } else {
-    nextMode(false);
-  }
+  if (t.mode === 'focus') toast('已跳过本次专注（不计分）');
+  nextMode(false);
   t.running = false; t.endAt = null;
   t.remain = DUR(t.mode);
   releaseWake(); Native.cancel(); save(); renderTimer(); renderChips();
@@ -330,10 +353,12 @@ function completeSession() {
   const t = S.timer;
   const mode = t.mode;
   const total = DUR(mode);
+  const auto = !!S.settings.autoNext;      // 结束后自动开始下一段
   t.running = false; t.endAt = null;
   releaseWake();
   Native.cancel();
 
+  let gained = 0;
   if (mode === 'focus') {
     const mins = Math.round(total / 60);
     const longEvery = Math.max(2, S.settings.longEvery);
@@ -369,17 +394,25 @@ function completeSession() {
     nextMode(true);
 
     beep('end'); buzz([40, 60, 40]);
-    showReward({ pts, bonus, mins, goalHit: checkGoal() });
+    const goalHit = checkGoal();
+    gained = pts + (goalHit ? 20 : 0);
+    if (!auto) showReward({ pts, bonus, mins, goalHit });
     renderAll();
   } else {
     const mins = Math.round(total / 60);
     S.logs.unshift({ id: uid(), ts: Date.now(), day: dayKey(), type: mode, minutes: mins, points: 0 });
     nextMode(false);
     beep('end'); buzz(60);
-    toast(`休息结束，准备好再专注一次吗？`, 2600);
+    if (!auto) toast(`休息结束，准备好再专注一次吗？`, 2600);
     renderAll();
   }
   save();
+
+  /* 自动续段：直接启动下一段，startTimer 会重排系统闹钟并重新申请屏幕常亮 */
+  if (auto) {
+    startTimer();
+    toast(`${gained ? `+${gained} 积分 · ` : ''}已自动开始${t.mode === 'focus' ? '专注' : '休息'} ${fmtClock(t.remain)}`, 2600);
+  }
 }
 
 function checkGoal() {
@@ -442,12 +475,17 @@ function renderPet(force) {
   const p = S.pet;
   const face = petMoodFace();
   const sig = [p.type, p.variant, face, p.equipped.neck, p.equipped.head, p.equipped.eyes].join('|');
+  // 亲密度/阶段/名字与外观无关，必须每次都刷新；下面的早退只用来省掉 SVG 重绘
+  renderPetMeta();
   if (!force && sig === petSig) return;
   petSig = sig;
   $('#petBox').innerHTML = PetSprite.render({
     type: p.type, variant: p.variant, mood: face, equipped: p.equipped
   });
+}
 
+function renderPetMeta() {
+  const p = S.pet;
   // 阶段与亲密度
   let stage = 0;
   STAGES.forEach((s, i) => { if (p.bondTotal >= s.need) stage = i; });
@@ -937,9 +975,11 @@ function openDurationSheet() {
     <div class="btn-row"><button class="btn primary" data-close>完成</button></div>`, (el) => {
     el.querySelectorAll('.seg').forEach(seg => {
       seg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-        S.settings[seg.dataset.key] = +b.dataset.n;
+        const key = seg.dataset.key;
+        S.settings[key] = +b.dataset.n;
         seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-        if (!S.timer.running && S.timer.mode === 'focus') { S.timer.remain = DUR('focus'); }
+        // 未在计时中且改的正是当前模式的时长 → 剩余时间随之更新（专注/短休/长休一视同仁）
+        if (!S.timer.running && key === S.timer.mode) S.timer.remain = DUR(S.timer.mode);
         save(); renderTimer(); renderChips(); renderMe(); renderTop();
       }));
     });
@@ -1027,7 +1067,7 @@ function exportData() {
 
 function importText(txt) {
   try {
-    const d = JSON.parse(txt);
+    const d = migrate(JSON.parse(txt));
     if (!d || !d.pet || !d.timer) throw new Error('格式不对');
     const base = defaultState();
     S = {
@@ -1068,15 +1108,10 @@ function openImportSheet() {
   });
 }
 
-function importData(file) {
-  const fr = new FileReader();
-  fr.onload = () => importText(String(fr.result));
-  fr.readAsText(file);
-}
-
 /* ------------------------------------------------------------
  * 9. 渲染层
  * ---------------------------------------------------------- */
+
 function renderTop() {
   $('#pointsNum').textContent = S.points;
   const today = dayKey();
@@ -1221,11 +1256,6 @@ function bind() {
   });
   $('#btnExport').addEventListener('click', exportData);
   $('#btnImport').addEventListener('click', openImportSheet);
-  $('#fileIn').addEventListener('change', (e) => {
-    const f = e.target.files[0];
-    if (f) importData(f);
-    e.target.value = '';
-  });
   $('#btnReset').addEventListener('click', () => {
     openSheet(`
       <h2>清空所有数据？</h2>
@@ -1296,8 +1326,8 @@ function openGoalSheet() {
     el.querySelectorAll('#gseg button').forEach(b => b.addEventListener('click', () => {
       S.settings.dailyGoal = +b.dataset.n;
       el.querySelectorAll('#gseg button').forEach(x => x.classList.toggle('on', x === b));
+      // 注意：不清空 goalAward，「当天已领 +20」的标记必须保留，否则调整目标后可反复领取
       save(); renderRound(); renderTop();
-      if (S.goalAward === dayKey()) S.goalAward = null;
     }));
   });
 }
@@ -1337,11 +1367,6 @@ function boot() {
 
   // 首次引导
   if (!S.onboarded) setTimeout(openOnboarding, 500);
-
-  // PWA
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-  }
 
   // 宠物随机说话
   setInterval(() => {
@@ -1392,7 +1417,7 @@ try {
     addTask: addTask, startTimer: startTimer, pauseTimer: pauseTimer, resetTimer: resetTimer,
     skipSession: skipSession, tickTimer: tickTimer, completeSession: completeSession,
     buyItem: buyItem, useFood: useFood, useToy: useToy, petAction: petAction,
-    signIn: signIn, levelInfo: levelInfo, exportData: exportData, importData: importData,
+    signIn: signIn, levelInfo: levelInfo, exportData: exportData,
     importText: importText, openImportSheet: openImportSheet,
     decayPet: decayPet, closeSheet: closeSheet, switchView: switchView, save: save,
     SHOP: SHOP, DUR: DUR
