@@ -1,0 +1,2 @@
+# Shell 脚本一律存成 LF：Windows 上被转成 CRLF 后，bash 会直接报错
+*.sh text eol=lf

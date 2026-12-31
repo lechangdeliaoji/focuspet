@@ -1,9 +1,11 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark" data-lang="zh" data-fs="std">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a0c10">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#131110" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fdf8f5" media="(prefers-color-scheme: light)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="番茄宠物">
@@ -12,42 +14,104 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="icons/icon-192.png">
+<!-- 跟随系统深浅色：老 WebView 不支持 prefers-color-scheme 时回落深色（与安卓状态栏一致） -->
+<script>
+(function () {
+  var mq = window.matchMedia;
+  function pick() {
+    if (!mq) return 'dark';
+    var dark = false, light = false;
+    try { dark = mq.call(window, '(prefers-color-scheme: dark)').matches; } catch (e) {}
+    try { light = mq.call(window, '(prefers-color-scheme: light)').matches; } catch (e) {}
+    return dark ? 'dark' : (light ? 'light' : 'dark');
+  }
+  document.documentElement.setAttribute('data-theme', pick());
+  try {
+    var q = mq && mq.call(window, '(prefers-color-scheme: dark)');
+    if (q && q.addEventListener) {
+      q.addEventListener('change', function () {
+        document.documentElement.setAttribute('data-theme', pick());
+      });
+    }
+  } catch (e) {}
+})();
+</script>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<!-- 键盘 / 读屏用户：第一下 Tab 就能跳过顶栏直达内容 -->
+<a class="skip-link" href="#main" data-i18n="a11y.skip">跳到主内容</a>
+
 <div id="app">
 
-  <!-- ===== 顶栏 ===== -->
-  <header class="topbar">
+  <!-- ===== 顶栏（M3 small top app bar，玻璃）===== -->
+  <header class="topbar glass" role="banner">
     <div class="brand">
-      <span class="logo">🍅</span>
-      <span>番茄宠物<small>FOCUS · PET</small></span>
+      <span class="logo" aria-hidden="true">🍅</span>
+      <span class="brand-tx">
+        <span class="brand-name" data-i18n="app.name">番茄宠物</span>
+        <small data-i18n="app.tagline">FOCUS · PET</small>
+      </span>
     </div>
-    <div class="pill" id="pointsPill"><span class="coin"></span><span id="pointsNum">0</span></div>
+    <div class="pills">
+      <div class="pill mat" id="matPill" data-i18n-title="top.mat" title="小屋木料"
+           role="status" aria-live="off" data-i18n-aria="top.mat" aria-label="小屋木料">
+        <span class="log" aria-hidden="true"></span><span id="matNum">0</span></div>
+      <div class="pill" id="pointsPill" data-i18n-title="top.points" title="积分"
+           role="status" aria-live="off" data-i18n-aria="top.points" aria-label="积分">
+        <span class="coin" aria-hidden="true"></span><span id="pointsNum">0</span></div>
+    </div>
   </header>
 
-  <main>
+  <main id="main" tabindex="-1">
     <!-- ================= 专注 ================= -->
-    <section class="view active" id="view-focus">
+    <section class="view active" id="view-focus" data-i18n-aria="nav.focus" aria-label="专注">
+      <!-- 沉浸模式的退出入口：只在沉浸模式下显示 -->
+      <div class="imm-bar">
+        <button class="imm-exit" id="btnImmExit" data-i18n-aria="focus.immExitAria" aria-label="退出沉浸模式">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18"/></svg>
+          <span data-i18n="focus.immExit">退出沉浸</span>
+        </button>
+      </div>
+
       <div class="hi">
         <h1 id="greet">专注一点，它就长大一点</h1>
         <p id="streakLine">🔥 连续 0 天 · 今日 0 个番茄</p>
       </div>
 
-      <div class="chips" id="modeChips">
-        <button class="chip on" data-mode="focus">专注 25</button>
-        <button class="chip" data-mode="short">短休 5</button>
-        <button class="chip" data-mode="long">长休 15</button>
+      <div class="chips" id="modeChips" role="group" data-i18n-aria="focus.chipsAria" aria-label="计时模式">
+        <button class="chip on" data-mode="focus" aria-pressed="true">专注 25</button>
+        <button class="chip" data-mode="short" aria-pressed="false">短休 5</button>
+        <button class="chip" data-mode="long" aria-pressed="false">长休 15</button>
       </div>
 
-      <div class="dial-wrap">
-        <svg class="dial" viewBox="0 0 220 220">
+      <!-- 时长步进：直接调当前模式的时长，记住上次选择；不影响正在进行的计时 -->
+      <div class="dur-step" id="durStep" role="group" data-i18n-aria="focus.durAria" aria-label="本轮时长（分钟）">
+        <button class="step-btn" id="durMinus" data-i18n-aria="focus.durMinus" aria-label="缩短本轮时长">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M5 12h14"/></svg>
+        </button>
+        <div class="step-mid">
+          <div class="step-val"><b id="durNum">25</b><span data-i18n="focus.minUnit">分</span></div>
+          <div class="step-hint" id="durHint">专注 · 15–90</div>
+        </div>
+        <button class="step-btn" id="durPlus" data-i18n-aria="focus.durPlus" aria-label="延长本轮时长">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+
+      <div class="dial-wrap" role="group" data-i18n-aria="focus.dialAria" aria-label="番茄钟计时">
+        <svg class="dial" viewBox="0 0 220 220" aria-hidden="true">
           <defs>
             <linearGradient id="gFocus" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#ff8b6b"/><stop offset="100%" stop-color="#ff3d7f"/>
+              <stop offset="0%" style="stop-color:var(--md-primary-container)"/>
+              <stop offset="100%" style="stop-color:var(--md-primary)"/>
             </linearGradient>
             <linearGradient id="gBreak" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#3ddc97"/><stop offset="100%" stop-color="#2bb7ff"/>
+              <stop offset="0%" style="stop-color:var(--md-secondary-container)"/>
+              <stop offset="100%" style="stop-color:var(--md-secondary)"/>
             </linearGradient>
           </defs>
           <circle class="track" cx="110" cy="110" r="96"/>
@@ -58,249 +122,338 @@
           <div>
             <div class="time" id="timeText">25:00</div>
             <div class="state-txt" id="stateText">准备开始</div>
-            <div class="round-dots" id="roundDots"></div>
+            <div class="round-dots" id="roundDots" role="img" data-i18n-aria="focus.roundAria" aria-label="本轮进度"></div>
           </div>
         </div>
       </div>
 
+      <!-- 沉浸模式下唯一保留的任务行 -->
+      <div class="imm-task">
+        <span id="immTask">自由专注</span>
+        <small data-i18n="focus.immTaskHint">当前任务 · 结束会记在这一条上</small>
+      </div>
+
       <div class="controls">
-        <button class="btn-ico" id="btnReset" title="重置">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <button class="btn-ico" id="btnTimerReset" data-i18n-title="focus.reset" data-i18n-aria="focus.resetAria"
+                title="重置" aria-label="重置当前计时">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
         </button>
         <button class="btn-main" id="btnMain">开始专注</button>
-        <button class="btn-ico" id="btnSkip" title="跳过">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button class="btn-ico" id="btnSkip" data-i18n-title="focus.skip" data-i18n-aria="focus.skipAria"
+                title="跳过" aria-label="跳过当前阶段">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M5 4l10 8-10 8z"/><path d="M19 5v14"/></svg>
         </button>
       </div>
 
-      <div class="today-strip">
-        <div class="item"><div class="n" id="todayPomo">0</div><div class="l">今日番茄</div></div>
-        <div class="item"><div class="n" id="todayMin">0<small style="font-size:11px;color:#616c7d"> 分</small></div><div class="l">专注时长</div></div>
-        <div class="item"><div class="n" id="todayPts">+0</div><div class="l">今日积分</div></div>
+      <!-- 今日进度 + 下一段：一眼看清「现在 / 目标 / 接下来」 -->
+      <div class="focus-meta">
+        <div class="fm">
+          <span class="k" data-i18n="focus.fmDone">今日已完成</span>
+          <b id="fmToday">0 / 8 个</b>
+        </div>
+        <div class="fm">
+          <span class="k" data-i18n="focus.fmNext">下一段</span>
+          <b id="fmNext">短休 5 分</b>
+        </div>
       </div>
 
-      <h3 class="sec">当前任务 <a id="jumpTasks">全部任务 ›</a></h3>
-      <button class="task-pick" id="taskPick">
-        <span class="dot" id="pickDot"></span>
+      <div class="today-strip">
+        <div class="item"><div class="n" id="todayPomo">0</div><div class="l" data-i18n="focus.stripPomo">今日番茄</div></div>
+        <div class="item"><div class="n" id="todayMin">0<small> 分</small></div><div class="l" data-i18n="focus.stripMin">专注时长</div></div>
+        <div class="item"><div class="n" id="todayPts">+0</div><div class="l" data-i18n="focus.stripPts">今日积分</div></div>
+      </div>
+
+      <!-- 今天还没有番茄时的空状态：一句说明 + 一个下一步，有记录后自动隐藏 -->
+      <div id="focusEmpty" hidden></div>
+
+      <h3 class="sec"><span data-i18n="focus.secTask">当前任务</span> <a id="jumpTasks" data-i18n="focus.allTasks">全部任务 ›</a></h3>
+      <button class="task-pick" id="taskPick" data-i18n-aria="focus.pickAria" aria-label="选择要专注的任务">
+        <span class="dot" id="pickDot" aria-hidden="true"></span>
         <span class="grow">
-          <span class="k">正在专注</span>
+          <span class="k" id="pickHint">正在专注</span>
           <span class="v" id="pickTitle">未选择任务（自由专注）</span>
         </span>
-        <span style="color:#616c7d">›</span>
+        <span class="chev" aria-hidden="true">›</span>
       </button>
 
-      <h3 class="sec">今日目标 <span class="tiny muted" id="goalTxt">0 / 8</span></h3>
+      <h3 class="sec"><span data-i18n="focus.goalTitle">今日目标</span> <span class="tiny muted" id="goalTxt">0 / 8</span></h3>
       <div class="card">
-        <div class="bar" style="height:9px"><i id="goalBar" style="width:0%;background:linear-gradient(90deg,#ff8b6b,#ff3d7f)"></i></div>
-        <div class="between" style="margin-top:12px">
-          <span class="tiny muted">达成目标额外奖励 +20 分</span>
-          <button class="use-btn" id="btnGoal">调整目标</button>
+        <div class="bar" id="goalBarWrap" role="progressbar" data-i18n-aria="focus.goalAria" aria-label="今日目标进度"
+             aria-valuemin="0" aria-valuemax="8" aria-valuenow="0"><i id="goalBar" style="width:0%"></i></div>
+        <div class="between" style="margin-top:var(--md-sp-3)">
+          <span class="tiny muted" data-i18n="focus.goalBonus">达成目标额外奖励 +20 分</span>
+          <button class="use-btn" id="btnGoal" data-i18n="focus.goalAdjust">调整目标</button>
         </div>
       </div>
     </section>
 
     <!-- ================= 任务 ================= -->
-    <section class="view" id="view-tasks">
+    <section class="view" id="view-tasks" data-i18n-aria="nav.tasks" aria-label="任务">
       <div class="hi">
-        <h1>时间任务</h1>
-        <p>给每件事设定时长，完成后拿积分奖励</p>
+        <h1 data-i18n="tasks.title">时间任务</h1>
+        <p data-i18n="tasks.sub">给每件事设定时长，完成后拿积分奖励</p>
       </div>
       <div class="quick-add">
-        <input id="quickInput" placeholder="要专注做什么？" maxlength="60">
-        <button id="quickBtn">+</button>
+        <input id="quickInput" data-i18n-ph="tasks.quickPh" data-i18n-aria="tasks.quickAria"
+               placeholder="要专注做什么？" maxlength="60" aria-label="新任务名称" enterkeyhint="done">
+        <button id="quickBtn" data-i18n-aria="tasks.addAria" aria-label="添加任务">+</button>
       </div>
-      <div class="filters" id="taskFilters">
-        <button class="on" data-f="active">进行中</button>
-        <button data-f="done">已完成</button>
-        <button data-f="all">全部</button>
+      <div class="filters" id="taskFilters" role="group" data-i18n-aria="tasks.filtersAria" aria-label="任务筛选">
+        <button data-f="all" aria-pressed="false" data-i18n="tasks.fAll">全部</button>
+        <button class="on" data-f="active" aria-pressed="true" data-i18n="tasks.fActive">进行中</button>
+        <button data-f="done" aria-pressed="false" data-i18n="tasks.fDone">已完成</button>
+        <button data-f="archived" aria-pressed="false" data-i18n="tasks.fArchived">已归档</button>
       </div>
-      <div id="taskList"></div>
+      <div class="task-tools">
+        <span class="lbl" id="sortLbl" data-i18n="tasks.sort">排序</span>
+        <div class="seg small" id="taskSortSeg" role="group" aria-labelledby="sortLbl">
+          <button data-s="prio" class="on" aria-pressed="true" data-i18n="tasks.sPrio">优先级</button>
+          <button data-s="created" aria-pressed="false" data-i18n="tasks.sCreated">创建时间</button>
+          <button data-s="est" aria-pressed="false" data-i18n="tasks.sEst">预计时长</button>
+        </div>
+      </div>
+      <div id="taskList" role="list"></div>
     </section>
 
     <!-- ================= 宠物 ================= -->
-    <section class="view" id="view-pet">
+    <section class="view" id="view-pet" data-i18n-aria="nav.pet" aria-label="宠物">
       <div class="hi">
-        <h1>我的小宠物</h1>
-        <p>专注赚积分 → 买吃的穿的 → 它会越来越黏你</p>
+        <h1 data-i18n="pet.title">我的小宠物</h1>
+        <p data-i18n="pet.sub">专注赚积分与木料 → 养它、装扮它，把小屋一点点建起来</p>
       </div>
 
-      <div class="pet-room" id="petRoom">
-        <div class="pet-sky" id="petSky"></div>
-        <div class="pet-head">
-          <div>
-            <div class="pet-name" id="petName">团子 <span class="lv" id="petLv">Lv.1</span></div>
-            <div class="pet-stage" id="petStageTxt">幼崽期</div>
-          </div>
-          <div class="pet-stage-wrap">
-            <div class="tiny muted">亲密度</div>
-            <div class="pet-stage-bar"><i id="bondBar" style="width:0%"></i></div>
-            <div class="tiny" style="color:#616c7d;margin-top:4px" id="bondTxt">0 / 100</div>
-          </div>
-        </div>
+      <!-- 宠物切换：一条胶囊对应一只，最多两只；没养满时带「领养」入口 -->
+      <div class="pet-pick" id="petPick" role="group" data-i18n-aria="pet.pickAria" aria-label="切换查看的宠物"></div>
 
-        <div class="stage" id="petStage">
-          <div class="pet-shadow"></div>
-          <div id="petBox"></div>
+      <div class="pet-room" id="petRoom">
+        <div class="stage" id="petStage" data-world="330" data-night="0" data-season="spring" data-weather="clear" data-wall="warm" data-floor="wood" data-win="plain">
+          <div class="hut-world" id="hutWorld">
+            <div class="hut-canvas" id="hutCanvas" style="--hut-w:330">
+              <div id="hutScene"></div>
+              <div id="petBox"></div>
+              <!-- 第二只：缩小形态，各自在屋里活动 -->
+              <div id="petMate" aria-hidden="true"></div>
+            </div>
+          </div>
+          <!-- 场景上的信息浮层（玻璃） -->
+          <div class="hud glass">
+            <div class="hud-main">
+              <div class="pet-name" id="petName">团子 <span class="lv" id="petLv">Lv.1</span></div>
+              <div class="pet-stage" id="petStageTxt">幼崽期</div>
+            </div>
+            <div class="pet-stage-wrap">
+              <div class="pet-stage-bar" id="bondBarWrap" role="progressbar" data-i18n-aria="pet.bondAria" aria-label="亲密度"
+                   aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bondBar" style="width:0%"></i></div>
+              <div class="tiny muted" id="bondTxt">0 / 100</div>
+            </div>
+          </div>
         </div>
 
         <div class="stats">
           <div class="stat">
-            <div class="lab"><span>🍗 饱食度</span><b id="vHunger">0</b></div>
-            <div class="bar"><i data-k="hunger" id="bHunger" style="width:0%"></i></div>
+            <div class="lab"><span>🍗 <span data-i18n="pet.hunger">饱食度</span></span><b id="vHunger">0</b></div>
+            <div class="bar" role="progressbar" data-i18n-aria="pet.hunger" aria-label="饱食度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i data-k="hunger" id="bHunger" style="width:0%"></i></div>
           </div>
           <div class="stat">
-            <div class="lab"><span>💗 心情</span><b id="vMood">0</b></div>
-            <div class="bar"><i data-k="mood" id="bMood" style="width:0%"></i></div>
+            <div class="lab"><span>💗 <span data-i18n="pet.mood">心情</span></span><b id="vMood">0</b></div>
+            <div class="bar" role="progressbar" data-i18n-aria="pet.mood" aria-label="心情" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i data-k="mood" id="bMood" style="width:0%"></i></div>
           </div>
           <div class="stat">
-            <div class="lab"><span>⚡ 精力</span><b id="vEnergy">0</b></div>
-            <div class="bar"><i data-k="energy" id="bEnergy" style="width:0%"></i></div>
+            <div class="lab"><span>⚡ <span data-i18n="pet.energy">精力</span></span><b id="vEnergy">0</b></div>
+            <div class="bar" role="progressbar" data-i18n-aria="pet.energy" aria-label="精力" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i data-k="energy" id="bEnergy" style="width:0%"></i></div>
           </div>
           <div class="stat">
-            <div class="lab"><span>🫧 清洁</span><b id="vClean">0</b></div>
-            <div class="bar"><i data-k="clean" id="bClean" style="width:0%"></i></div>
+            <div class="lab"><span>🫧 <span data-i18n="pet.clean">清洁</span></span><b id="vClean">0</b></div>
+            <div class="bar" role="progressbar" data-i18n-aria="pet.clean" aria-label="清洁" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i data-k="clean" id="bClean" style="width:0%"></i></div>
           </div>
         </div>
 
         <div class="actions">
-          <button data-act="feed"><span class="ic">🍖</span>喂食</button>
-          <button data-act="play"><span class="ic">🎾</span>玩耍</button>
-          <button data-act="pet"><span class="ic">🫶</span>抚摸</button>
-          <button data-act="bath"><span class="ic">🛁</span>洗澡</button>
+          <button data-act="feed"><span class="ic" aria-hidden="true">🍖</span><span data-i18n="pet.actFeed">喂食</span></button>
+          <button data-act="play"><span class="ic" aria-hidden="true">🎾</span><span data-i18n="pet.actPlay">玩耍</span></button>
+          <button data-act="pet"><span class="ic" aria-hidden="true">🫶</span><span data-i18n="pet.actPet">抚摸</span></button>
+          <button data-act="bath"><span class="ic" aria-hidden="true">🛁</span><span data-i18n="pet.actBath">洗澡</span></button>
         </div>
       </div>
 
-      <h3 class="sec">衣柜 · 穿戴中 <a id="jumpShop">去商店 ›</a></h3>
+      <h3 class="sec"><span data-i18n="pet.hutTitle">小屋建造</span> <span class="tiny muted" id="hutProgress">0 / 12</span></h3>
+      <div class="card hut-card" id="hutBuild"></div>
+
+      <h3 class="sec"><span data-i18n="pet.decoTitle">小屋布置</span> <span class="tiny muted" id="decoNow">—</span></h3>
+      <div class="card deco-card" id="decoCard"></div>
+
+      <h3 class="sec"><span data-i18n="pet.wardrobe">衣柜 · 穿戴中</span> <a id="jumpShop" data-i18n="pet.toShop">去商店 ›</a></h3>
       <div class="card" id="wearing"></div>
 
-      <h3 class="sec">它的小档案</h3>
+      <h3 class="sec" data-i18n="pet.profile">它的小档案</h3>
       <div class="card">
-        <div class="between" style="padding:4px 0"><span class="muted tiny">陪伴天数</span><b id="fDays">1 天</b></div>
-        <div class="between" style="padding:4px 0"><span class="muted tiny">累计投喂</span><b id="fFed">0 次</b></div>
-        <div class="between" style="padding:4px 0"><span class="muted tiny">一起专注</span><b id="fFocus">0 个番茄</b></div>
-        <div class="between" style="padding:4px 0"><span class="muted tiny">它最喜欢</span><b id="fLike">—</b></div>
+        <div class="between" style="padding:4px 0"><span class="muted tiny" data-i18n="pet.daysLabel">陪伴天数</span><b id="fDays">1 天</b></div>
+        <div class="between" style="padding:4px 0"><span class="muted tiny" data-i18n="pet.fedLabel">累计投喂</span><b id="fFed">0 次</b></div>
+        <div class="between" style="padding:4px 0"><span class="muted tiny" data-i18n="pet.focusLabel">一起专注</span><b id="fFocus">0 个番茄</b></div>
+        <div class="between" style="padding:4px 0"><span class="muted tiny" data-i18n="pet.likeLabel">它最喜欢</span><b id="fLike">—</b></div>
       </div>
     </section>
 
     <!-- ================= 商店 ================= -->
-    <section class="view" id="view-shop">
+    <section class="view" id="view-shop" data-i18n-aria="nav.shop" aria-label="商店">
       <div class="hi">
-        <h1>宠物商店</h1>
-        <p>用专注赚来的积分，换它开心的样子</p>
+        <h1 data-i18n="shop.title">宠物商店</h1>
+        <p data-i18n="shop.sub">用专注赚来的积分，换它开心的样子</p>
       </div>
-      <div class="wallet">
+      <div class="wallet glass">
         <div class="grow">
-          <div class="lbl">我的积分</div>
+          <div class="lbl" data-i18n="shop.myPoints">我的积分</div>
           <div class="big" id="shopPoints">0</div>
         </div>
-        <div style="text-align:right">
-          <div class="lbl">今日已赚</div>
-          <div style="font-weight:700;color:var(--mint)" id="shopTodayIncome">+0</div>
+        <div>
+          <div class="lbl" data-i18n="shop.todayEarn">今日已赚</div>
+          <div class="income" id="shopTodayIncome">+0</div>
         </div>
       </div>
-      <div class="shop-tabs" id="shopTabs">
-        <button class="on" data-cat="food">🍖 食物</button>
-        <button data-cat="toy">🎾 玩具</button>
-        <button data-cat="wear">🎀 服饰</button>
-        <button data-cat="bag">🎒 背包</button>
+      <div class="shop-tabs" id="shopTabs" role="tablist" data-i18n-aria="shop.tabsAria" aria-label="商品分类">
+        <button class="on" data-cat="food" role="tab" aria-selected="true" aria-controls="shopBody">🍖 <span data-i18n="shop.catFood">食物</span></button>
+        <button data-cat="toy" role="tab" aria-selected="false" aria-controls="shopBody">🎾 <span data-i18n="shop.catToy">玩具</span></button>
+        <button data-cat="wear" role="tab" aria-selected="false" aria-controls="shopBody">🎀 <span data-i18n="shop.catWear">服饰</span></button>
+        <button data-cat="bag" role="tab" aria-selected="false" aria-controls="shopBody">🎒 <span data-i18n="shop.catBag">背包</span></button>
       </div>
-      <div id="shopBody"></div>
+      <div id="shopBody" role="tabpanel" data-i18n-aria="shop.listAria" aria-label="商品列表"></div>
     </section>
 
     <!-- ================= 我的 ================= -->
-    <section class="view" id="view-me">
+    <section class="view" id="view-me" data-i18n-aria="nav.me" aria-label="我的">
       <div class="hi">
-        <h1>我的</h1>
-        <p>数据都在本机，不上传任何服务器</p>
+        <h1 data-i18n="me.title">我的</h1>
+        <p data-i18n="me.sub">数据都在本机，不上传任何服务器</p>
+      </div>
+
+      <div class="card warn-card" id="storageWarn" hidden>
+        <div class="between"><b data-i18n="me.warnTitle">⚠️ 存档提醒</b></div>
+        <div class="tiny" id="storageWarnTxt" style="margin-top:var(--md-sp-2);line-height:1.7"></div>
       </div>
 
       <div class="card">
         <div class="between">
           <div class="row">
-            <div style="width:44px;height:44px;border-radius:14px;background:linear-gradient(145deg,#ff8b6b,#ff3d7f);display:grid;place-items:center;font-size:22px">🍅</div>
+            <span class="avatar" aria-hidden="true">🍅</span>
             <div>
-              <div style="font-weight:700" id="meLvTxt">专注学徒 · Lv.1</div>
+              <div style="font-weight:600" id="meLvTxt">专注学徒 · Lv.1</div>
               <div class="tiny muted" id="meLvSub">累计专注 0 分钟</div>
             </div>
           </div>
-          <div class="tiny" style="color:var(--gold);font-weight:700" id="meSignState">已签到</div>
+          <div class="tiny" style="color:var(--md-custom-gold);font-weight:700" id="meSignState">已签到</div>
         </div>
         <div class="lvl-wrap">
-          <div class="between tiny muted"><span>距离下一级</span><span id="meLvNeed">还需 60 分钟</span></div>
-          <div class="lvl-bar"><i id="meLvBar" style="width:0%"></i></div>
+          <div class="between tiny muted"><span data-i18n="me.nextLevel">距离下一级</span><span id="meLvNeed">还需 60 分钟</span></div>
+          <div class="lvl-bar" id="meLvBarWrap" role="progressbar" data-i18n-aria="me.lvAria" aria-label="等级进度"
+               aria-valuemin="0" aria-valuemax="60" aria-valuenow="0"><i id="meLvBar" style="width:0%"></i></div>
         </div>
-        <button class="btn primary" id="btnSign" style="margin-top:16px;width:100%">每日签到 +10</button>
+        <button class="btn primary" id="btnSign" style="margin-top:var(--md-sp-4);width:100%">每日签到 +10</button>
       </div>
 
-      <h3 class="sec">数据总览</h3>
+      <h3 class="sec" data-i18n="me.overview">数据总览</h3>
       <div class="stat-grid">
-        <div class="stat-card acc"><div class="n" id="sTotalPomo">0</div><div class="l">累计番茄</div></div>
-        <div class="stat-card"><div class="n" id="sTotalMin">0<small>分</small></div><div class="l">累计专注</div></div>
-        <div class="stat-card"><div class="n" id="sStreak">0<small>天</small></div><div class="l">最长连续</div></div>
-        <div class="stat-card"><div class="n" id="sTasks">0</div><div class="l">完成任务</div></div>
+        <div class="stat-card acc"><div class="n" id="sTotalPomo">0</div><div class="l" data-i18n="me.sPomo">累计番茄</div></div>
+        <div class="stat-card"><div class="n" id="sTotalMin">0<small>分</small></div><div class="l" data-i18n="me.sMin">累计专注</div></div>
+        <div class="stat-card"><div class="n" id="sStreak">0<small>天</small></div><div class="l" data-i18n="me.sStreak">最长连续</div></div>
+        <div class="stat-card"><div class="n" id="sTasks">0</div><div class="l" data-i18n="me.sTasks">完成任务</div></div>
       </div>
 
-      <h3 class="sec">最近记录</h3>
+      <h3 class="sec" data-i18n="rhythm.title">这周的节奏</h3>
+      <div class="card rhythm-card" id="rhythmCard"></div>
+      <div class="card rhythm-card nudge-card" id="nudgeCard" hidden></div>
+
+      <h3 class="sec"><span data-i18n="me.achTitle">成就与里程碑</span> <span class="tiny muted" id="achCount">0 / 16</span></h3>
+      <div class="card ach-card" id="achBody"></div>
+
+      <h3 class="sec" data-i18n="me.bookTitle">年鉴 · 回忆</h3>
+      <div class="card" id="bookPreview"></div>
+
+      <h3 class="sec" data-i18n="me.statsTitle">专注统计</h3>
+      <div class="card" id="statsBody"></div>
+
+      <h3 class="sec" data-i18n="me.logsTitle">最近记录</h3>
       <div class="card" id="logList"></div>
 
-      <h3 class="sec">设置</h3>
+      <h3 class="sec" data-i18n="me.settings">设置</h3>
       <div class="list">
-        <button class="li" id="setDur"><span class="ic">⏱</span><span class="tx">时长设置<small id="durSub">专注 25 · 短休 5 · 长休 15</small></span><span class="ar">›</span></button>
-        <div class="li"><span class="ic">🔔</span><span class="tx">声音提醒<small>结束时的提示音</small></span><div class="switch on" id="swSound"><i></i></div></div>
-        <div class="li"><span class="ic">📳</span><span class="tx">震动反馈<small>手机支持时生效</small></span><div class="switch on" id="swVibrate"><i></i></div></div>
-        <button class="li" id="setPet"><span class="ic">🐾</span><span class="tx">宠物设置<small id="petSub">团子 · 小猫</small></span><span class="ar">›</span></button>
-        <button class="li" id="btnExport"><span class="ic">📤</span><span class="tx">导出备份<small>复制备份文本（网页版可直接下载文件）</small></span><span class="ar">›</span></button>
-        <button class="li" id="btnImport"><span class="ic">📥</span><span class="tx">导入备份<small>粘贴备份文本恢复</small></span><span class="ar">›</span></button>
-        <button class="li" id="btnReset"><span class="ic">♻️</span><span class="tx" style="color:#ff6b6b">清空所有数据<small>不可恢复</small></span><span class="ar">›</span></button>
+        <button class="li" id="setDur"><span class="ic" aria-hidden="true">⏱</span><span class="tx"><span data-i18n="me.setDur">时长设置</span><small id="durSub">专注 25 · 短休 5 · 长休 15</small></span><span class="ar" aria-hidden="true">›</span></button>
+        <button class="li" id="setSchedule"><span class="ic" aria-hidden="true">⏰</span><span class="tx"><span data-i18n="me.setSchedule">预约专注</span><small id="schSub">到点用系统闹钟提醒，可选今天 / 明天</small></span><span class="ar" aria-hidden="true">›</span></button>
+        <button class="li" id="setDisplay"><span class="ic" aria-hidden="true">🌐</span><span class="tx"><span data-i18n="me.setDisplay">显示与语言</span><small id="displaySub">简体中文 · 标准字号</small></span><span class="ar" aria-hidden="true">›</span></button>
+        <div class="li"><span class="ic" aria-hidden="true">🌙</span><span class="tx"><span data-i18n="me.setImm">沉浸模式</span><small data-i18n="me.setImmSub">开始专注后自动进入，只留圆环与当前任务</small></span><div class="switch on" id="swImm" role="switch" aria-checked="true" data-i18n-aria="me.setImmAria" aria-label="开始专注后自动进入沉浸模式" tabindex="0"><i></i></div></div>
+        <div class="li"><span class="ic" aria-hidden="true">🔔</span><span class="tx"><span data-i18n="me.setSound">声音提醒</span><small data-i18n="me.setSoundSub">结束时的提示音</small></span><div class="switch on" id="swSound" role="switch" aria-checked="true" data-i18n-aria="me.setSoundAria" aria-label="声音提醒" tabindex="0"><i></i></div></div>
+        <div class="li"><span class="ic" aria-hidden="true">📳</span><span class="tx"><span data-i18n="me.setVibrate">震动反馈</span><small data-i18n="me.setVibrateSub">手机支持时生效</small></span><div class="switch on" id="swVibrate" role="switch" aria-checked="true" data-i18n-aria="me.setVibrateAria" aria-label="震动反馈" tabindex="0"><i></i></div></div>
+        <div class="li"><span class="ic" aria-hidden="true">🐾</span><span class="tx"><span data-i18n="me.setLive">小屋动态</span><small data-i18n="me.setLiveSub">宠物在屋里走动、打盹；系统「减少动画」时自动静止</small></span><div class="switch on" id="swLive" role="switch" aria-checked="true" data-i18n-aria="me.setLiveAria" aria-label="小屋动态" tabindex="0"><i></i></div></div>
+        <div class="li"><span class="ic" aria-hidden="true">🫧</span><span class="tx"><span data-i18n="me.setNudge">温和提醒</span><small data-i18n="me.setNudgeSub">连续两天没有番茄时，晚上轻声提醒一次，可关掉</small></span><div class="switch on" id="swNudge" role="switch" aria-checked="true" data-i18n-aria="me.setNudgeAria" aria-label="温和提醒" tabindex="0"><i></i></div></div>
+        <button class="li" id="setPet"><span class="ic" aria-hidden="true">🐾</span><span class="tx"><span data-i18n="me.setPet">宠物设置</span><small id="petSub">团子 · 小猫</small></span><span class="ar" aria-hidden="true">›</span></button>
+        <button class="li" id="setDeco"><span class="ic" aria-hidden="true">🌤</span><span class="tx"><span data-i18n="me.setDeco">季节与布置</span><small id="decoSub">春天 · 晴</small></span><span class="ar" aria-hidden="true">›</span></button>
+        <button class="li" id="btnExport"><span class="ic" aria-hidden="true">📤</span><span class="tx"><span data-i18n="me.setExport">导出备份</span><small data-i18n="me.setExportSub">安卓走系统分享，网页版下载 .json</small></span><span class="ar" aria-hidden="true">›</span></button>
+        <button class="li" id="btnImport"><span class="ic" aria-hidden="true">📥</span><span class="tx"><span data-i18n="me.setImport">导入备份</span><small data-i18n="me.setImportSub">粘贴备份文本，会先校验再恢复</small></span><span class="ar" aria-hidden="true">›</span></button>
+        <button class="li" id="btnSnapshots"><span class="ic" aria-hidden="true">🕒</span><span class="tx"><span data-i18n="me.setSnap">恢复历史快照</span><small data-i18n="me.setSnapSub">自动保留最近 3 份，回退误操作</small></span><span class="ar" aria-hidden="true">›</span></button>
+        <button class="li" id="btnClearAll"><span class="ic" aria-hidden="true">♻️</span><span class="tx" style="color:var(--md-error)"><span data-i18n="me.setClear">清空所有数据</span><small data-i18n="me.setClearSub">删除全部记录与存档，不可恢复</small></span><span class="ar" aria-hidden="true">›</span></button>
       </div>
-      <p class="tiny" style="text-align:center;color:#4d5665;margin:22px 0 8px">番茄宠物 v1.0 · 本地离线运行</p>
+      <p class="tiny" style="text-align:center;color:var(--md-on-surface-variant);margin:var(--md-sp-5) 0 var(--md-sp-2)" data-i18n="app.offline">番茄宠物 v1.1 · 本地离线运行</p>
     </section>
   </main>
 
-  <!-- ===== 底栏 ===== -->
-  <nav class="tabbar" id="tabbar">
-    <button class="tab on" data-v="focus">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+  <!-- ===== 底栏（M3 navigation bar，玻璃）===== -->
+  <nav class="tabbar glass" id="tabbar" data-i18n-aria="nav.aria" aria-label="主导航">
+    <button class="tab on" data-v="focus" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
         <circle cx="12" cy="13" r="8.5"/><path d="M12 9.5V13l2.5 1.6"/><path d="M9 2.5h6"/></svg>
-      <span>专注</span>
+      <span data-i18n="nav.focus">专注</span>
     </button>
     <button class="tab" data-v="tasks">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M4 6h11M4 12h11M4 18h7"/><path d="M17.5 15.5l1.8 1.8 3-3.3"/></svg>
-      <span>任务</span>
+      <span data-i18n="nav.tasks">任务</span>
     </button>
     <button class="tab" data-v="pet">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M4.5 10.5c0-2 1.2-5 3-5s2.5 2.2 2.5 4"/><path d="M19.5 10.5c0-2-1.2-5-3-5s-2.5 2.2-2.5 4"/>
         <path d="M12 9c3.3 0 6 2.7 6 6 0 2.4-1.6 4-4 4-1 0-1.4-.3-2-.3s-1 .3-2 .3c-2.4 0-4-1.6-4-4 0-3.3 2.7-6 6-6z"/></svg>
-      <span>宠物</span>
+      <span data-i18n="nav.pet">宠物</span>
     </button>
     <button class="tab" data-v="shop">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M4 8h16l-1.4 11.2a2 2 0 0 1-2 1.8H7.4a2 2 0 0 1-2-1.8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
-      <span>商店</span>
+      <span data-i18n="nav.shop">商店</span>
     </button>
     <button class="tab" data-v="me">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
         <circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c.6-3.6 3.7-5.6 7.5-5.6s6.9 2 7.5 5.6"/></svg>
-      <span>我的</span>
+      <span data-i18n="nav.me">我的</span>
     </button>
   </nav>
 </div>
 
-<!-- 弹层 -->
+<!-- ===== 弹层：底部抽屉 / 居中弹窗（玻璃）===== -->
 <div class="mask" id="mask">
-  <div class="sheet" id="sheet">
-    <div class="grab"></div>
+  <div class="sheet glass" id="sheet" role="dialog" aria-modal="true" data-i18n-aria="sheet.sheetAria" aria-label="弹出面板" tabindex="-1">
+    <div class="grab" aria-hidden="true"></div>
     <div id="sheetBody"></div>
   </div>
 </div>
 
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
+<!-- 成就达成的轻量浮条（不打断操作，不用弹窗） -->
+<div id="achPop" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<script src="i18n.js"></script>
 <script src="pet.js"></script>
+<script src="stats.js"></script>
 <script src="app.js"></script>
+<!-- 用浏览器打开时注册 Service Worker：断网也能打开（App 内是 file:// 协议，浏览器不允许注册，自动跳过） -->
+<script>
+(function () {
+  if (!('serviceWorker' in navigator)) return;
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js').catch(function () { /* 注册失败不影响使用 */ });
+  });
+})();
+</script>
 </body>
 </html>

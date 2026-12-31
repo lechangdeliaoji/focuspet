@@ -13,7 +13,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$ROOT/android"
 OUT="$ROOT/build"
 ASSETS="$SRC/assets"
-APK_NAME="FocusPet-v1.0.apk"
+# 产物文件名：默认 FocusPet-v1.1.apk；出带日期标识的包时可以 APK_NAME=FocusPet-v1.1-20261231.apk bash build.sh
+APK_NAME="${APK_NAME:-FocusPet-v1.1.apk}"
+# 产物目录：默认仓库根目录；做打包验证时可以 APK_DIR=/tmp/xxx bash build.sh，避免覆盖仓库里的 APK
+APK_DIR="${APK_DIR:-$ROOT}"
 KS="$SRC/debug.keystore"
 
 step() { printf '\n\033[1;36m== %s ==\033[0m\n' "$1"; }
@@ -84,7 +87,7 @@ echo "Python: $("$PY" --version 2>&1)"
 step "1. 同步 H5 资源 -> assets/www"
 rm -rf "$ASSETS/www"
 mkdir -p "$ASSETS/www/icons"
-cp "$ROOT/index.html" "$ROOT/styles.css" "$ROOT/app.js" "$ROOT/pet.js" "$ROOT/manifest.webmanifest" "$ASSETS/www/"
+cp "$ROOT/index.html" "$ROOT/styles.css" "$ROOT/i18n.js" "$ROOT/stats.js" "$ROOT/app.js" "$ROOT/pet.js" "$ROOT/manifest.webmanifest" "$ROOT/sw.js" "$ASSETS/www/"
 cp "$ROOT/icons/"*.png "$ASSETS/www/icons/"
 echo "assets: $(find "$ASSETS" -type f | wc -l) 个文件"
 
@@ -144,14 +147,15 @@ else
 fi
 
 step "10. apksigner 签名"
+mkdir -p "$APK_DIR"
 "$JAVA" -jar "$APKSIGNER_JAR" sign \
   --ks "$KS" --ks-pass pass:focuspet --key-pass pass:focuspet \
   --ks-key-alias focuspet \
   --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-  --out "$ROOT/$APK_NAME" "$OUT/aligned.apk"
+  --out "$APK_DIR/$APK_NAME" "$OUT/aligned.apk"
 
 step "11. 校验"
-"$JAVA" -jar "$APKSIGNER_JAR" verify --verbose "$ROOT/$APK_NAME" | head -12
+"$JAVA" -jar "$APKSIGNER_JAR" verify --verbose "$APK_DIR/$APK_NAME" | head -12
 echo
-echo "✅ 构建完成: $ROOT/$APK_NAME"
-ls -la "$ROOT/$APK_NAME"
+echo "✅ 构建完成: $APK_DIR/$APK_NAME"
+ls -la "$APK_DIR/$APK_NAME"

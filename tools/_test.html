@@ -18,15 +18,36 @@ function bad(name, val) { lines.push('FAIL | ' + name + (val !== undefined ? '  
 function flush() { out.textContent = lines.join('\n'); }
 function chk(name, cond, val) { cond ? ok(name, val) : bad(name, val); }
 
+/* 收尾：写一行 SUMMARY，供 tools/run_tests.py 判定通过与否（也方便肉眼看） */
+function finish() {
+  var pass = 0, fail = 0;
+  lines.forEach(function (l) {
+    if (l.indexOf('ok   |') === 0) pass++;
+    else if (l.indexOf('FAIL |') === 0) fail++;
+  });
+  lines.push('SUMMARY | pass=' + pass + ' fail=' + fail);
+  out.textContent = lines.join('\n');
+  document.title = fail ? 'FAIL' : 'PASS';
+}
+
 f.addEventListener('load', function () {
-  if (phase === 0) { phase = 1; setTimeout(runTests, 900); }
+  if (phase === 0) {
+    phase = 1;
+    setTimeout(function () {
+      // 任何一步抛错都要落成 FATAL，否则页面只停在这里、看不出原因
+      runTests().catch(function (e) {
+        lines.push('FATAL | 测试中断：' + ((e && e.stack) || e));
+        finish();
+      });
+    }, 900);
+  }
 });
 
 async function runTests() {
   var w = f.contentWindow, d = f.contentDocument, fp = w.__fp;
   var errs = [];
   w.addEventListener('error', function (e) { errs.push(e.message); });
-  if (!fp) { lines.push('FATAL | window.__fp 未定义'); flush(); return; }
+  if (!fp) { lines.push('FATAL | window.__fp 未定义'); finish(); return; }
   var S = fp.S;
 
   chk('页面加载', d.querySelectorAll('.view').length === 5 && !!d.querySelector('#tabbar'));
@@ -48,6 +69,179 @@ async function runTests() {
   chk('勾选任务 +5 积分', !!tt && tt.completed === true && S.points >= 5,
     'points=' + S.points + ' completed=' + (tt && tt.completed));
 
+  // ---- 任务 v6：优先级 / 排序 / 进度 / 截止 / 子步骤 / 归档 ----
+  S.tasks.length = 0;
+  var tLow = fp.addTask('低优先-长', { prio: 'low', est: 8 });
+  var tHigh = fp.addTask('高优先-短', { prio: 'high', est: 1 });
+  var tMid = fp.addTask('中优先-中', { prio: 'mid', est: 3 });
+  var tDefault = fp.addTask('默认优先级');
+  chk('新任务默认中优先级', tDefault.prio === 'mid');
+  chk('新任务默认没有截止日期与子步骤', tMid.due === null && Array.isArray(tMid.steps) && tMid.steps.length === 0,
+    'due=' + tMid.due + ' steps=' + JSON.stringify(tMid.steps));
+  chk('新任务默认不在归档区', tMid.archived === false && tMid.archivedAt === null);
+
+  var byPrio = fp.sortTasks(S.tasks, 'prio').map(function (t) { return t.title; });
+  chk('按优先级排序：高 → 中（新的在前）→ 低',
+    byPrio.join('|') === '高优先-短|默认优先级|中优先-中|低优先-长', byPrio.join('|'));
+  var byEst = fp.sortTasks(S.tasks, 'est').map(function (t) { return t.est; });
+  chk('按预计时长排序：短的在前', byEst[0] === 1 && byEst[byEst.length - 1] === 8, byEst.join(','));
+  var byNew = fp.sortTasks(S.tasks, 'created').map(function (t) { return t.title; });
+  chk('按创建时间排序：新的在前', byNew[0] === '默认优先级', byNew.join('|'));
+
+  fp.switchView('tasks');
+  fp.taskFilter = 'active';
+  fp.taskSort = 'prio';
+  fp.renderTasks();
+  await wait(60);
+  var rows = Array.prototype.map.call(d.querySelectorAll('#taskList .task'), function (r) { return r.dataset.id; });
+  chk('列表默认按优先级排（高优先在最前）', rows[0] === tHigh.id, rows.join(','));
+  var estBtn = d.querySelector('#taskSortSeg [data-s="est"]');
+  if (estBtn) { estBtn.click(); await wait(60); }
+  var estRows = Array.prototype.map.call(d.querySelectorAll('#taskList .task'), function (r) { return r.dataset.id; });
+  var expectEst = fp.sortTasks(S.tasks, 'est').map(function (t) { return t.id; });
+  chk('点「预计时长」切换排序', estRows.join(',') === expectEst.join(','), estRows.join(','));
+  var prioBtn = d.querySelector('#taskSortSeg [data-s="prio"]');
+  if (prioBtn) { prioBtn.click(); await wait(60); }
+
+  var cardHi = d.querySelector('#taskList .task[data-id="' + tHigh.id + '"]');
+  chk('卡片显示「已投入 N 个番茄 / 预计 M 个」',
+    !!cardHi && cardHi.textContent.indexOf('已投入 0 个番茄 / 预计 1 个') >= 0,
+    cardHi ? cardHi.textContent.replace(/\s+/g, ' ').slice(0, 48) : 'no card');
+  chk('卡片带番茄进度条', !!cardHi && !!cardHi.querySelector('.task-prog i'));
+  chk('卡片有优先级标签', !!cardHi && !!cardHi.querySelector('.prio-high'), cardHi ? cardHi.querySelector('.prio').textContent : '');
+
+  // 专注结算：番茄记到绑定的任务上
+  S.timer.taskId = tHigh.id;
+  S.timer.mode = 'focus'; S.timer.running = true; S.timer.endAt = Date.now() - 1000;
+  fp.completeSession();
+  await wait(60);
+  fp.closeSheet();
+  chk('专注结算把番茄记到任务上', tHigh.done === 1, 'done=' + tHigh.done);
+  fp.taskFilter = 'active'; fp.renderTasks(); await wait(60);
+  cardHi = d.querySelector('#taskList .task[data-id="' + tHigh.id + '"]');
+  chk('卡片进度跟着涨', !!cardHi && cardHi.textContent.indexOf('已投入 1 个番茄 / 预计 1 个') >= 0,
+    cardHi ? cardHi.textContent.replace(/\s+/g, ' ').slice(0, 48) : 'no card');
+  chk('进度条 aria 值与存档一致',
+    !!cardHi && cardHi.querySelector('.task-prog').getAttribute('aria-valuenow') === '1',
+    cardHi ? cardHi.querySelector('.task-prog').getAttribute('aria-valuenow') : '');
+
+  // 快捷开始：点 ▶ 直接开一段专注并绑定这条任务
+  var playBtn = d.querySelector('#taskList .task[data-id="' + tMid.id + '"] [data-play]');
+  if (playBtn) { playBtn.click(); await wait(80); }
+  chk('点 ▶ 快捷开始并绑定任务',
+    S.timer.running === true && S.timer.taskId === tMid.id && S.timer.mode === 'focus',
+    'running=' + S.timer.running + ' taskId=' + (S.timer.taskId === tMid.id) + ' mode=' + S.timer.mode);
+  fp.pauseTimer();
+
+  // 截止日期：临期 / 逾期都有标记，过期不惩罚
+  function ymd(off) {
+    var x = new Date();
+    x.setDate(x.getDate() + off);
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return x.getFullYear() + '-' + p(x.getMonth() + 1) + '-' + p(x.getDate());
+  }
+  tHigh.due = ymd(0);
+  chk('今天截止 → 临期标记', fp.dueInfo(tHigh).cls === 'soon' && fp.dueInfo(tHigh).text === '今天截止',
+    JSON.stringify(fp.dueInfo(tHigh)));
+  tHigh.due = ymd(1);
+  chk('明天截止 → 临期标记', fp.dueInfo(tHigh).text === '明天截止', fp.dueInfo(tHigh).text);
+  tHigh.due = ymd(5);
+  chk('远期日期只显示日期不强调', fp.dueInfo(tHigh).cls === 'far', JSON.stringify(fp.dueInfo(tHigh)));
+  tHigh.due = ymd(-2);
+  chk('过期 → 逾期 N 天', fp.dueInfo(tHigh).cls === 'over' && fp.dueInfo(tHigh).text === '逾期 2 天',
+    JSON.stringify(fp.dueInfo(tHigh)));
+  chk('非法日期一律清空', fp.normalizeDue('2026-02-31') === null && fp.normalizeDue('abc') === null
+    && fp.normalizeDue('2026-12-31') === '2026-12-31',
+    [fp.normalizeDue('2026-02-31'), fp.normalizeDue('abc'), fp.normalizeDue('2026-12-31')].join('/'));
+  fp.renderTasks(); await wait(60);
+  cardHi = d.querySelector('#taskList .task[data-id="' + tHigh.id + '"]');
+  chk('逾期任务在列表里有标记',
+    !!cardHi && cardHi.classList.contains('overdue') && !!cardHi.querySelector('.due.over')
+    && cardHi.textContent.indexOf('逾期 2 天') >= 0,
+    cardHi ? cardHi.className + ' / ' + (cardHi.querySelector('.due') || {}).textContent : 'no card');
+
+  // 子步骤：最多 5 个、可勾选
+  chk('子步骤最多 5 个', fp.normalizeSteps([1, 2, 3, 4, 5, 6, 7].map(function (i) { return { title: '步' + i }; })).length === 5);
+  chk('空标题子步骤被丢掉', fp.normalizeSteps([{ title: '  ' }, { title: '能留下' }]).length === 1);
+  fp.openTaskDetail(tMid.id);
+  await wait(80);
+  var sbTask = d.querySelector('#sheetBody');
+  chk('任务详情有优先级 / 截止 / 子步骤',
+    !!sbTask.querySelector('#edPrio') && !!sbTask.querySelector('#edDue') && !!sbTask.querySelector('#edSteps'));
+  sbTask.querySelector('#stepInput').value = '先列提纲';
+  sbTask.querySelector('#stepAdd').click();
+  await wait(40);
+  sbTask.querySelector('#stepInput').value = '再写正文';
+  sbTask.querySelector('#stepAdd').click();
+  await wait(40);
+  chk('能加子步骤', sbTask.querySelectorAll('#edSteps .step-row').length === 2,
+    'rows=' + sbTask.querySelectorAll('#edSteps .step-row').length);
+  var stepChk = sbTask.querySelector('#edSteps .step-check');
+  if (stepChk) stepChk.click();
+  await wait(40);
+  chk('子步骤可勾选', !!sbTask.querySelector('#edSteps .step-check.on'));
+  sbTask.querySelector('#edPrio [data-p="high"]').click();
+  await wait(20);
+  sbTask.querySelector('#saveTask').click();
+  await wait(60);
+  chk('保存写回子步骤与优先级',
+    tMid.steps.length === 2 && tMid.steps[0].done === true && tMid.prio === 'high',
+    JSON.stringify(tMid).slice(0, 120));
+  fp.renderTasks(); await wait(60);
+  var cardMid = d.querySelector('#taskList .task[data-id="' + tMid.id + '"]');
+  chk('卡片显示子步骤进度', !!cardMid && cardMid.textContent.indexOf('步骤 1/2') >= 0,
+    cardMid ? cardMid.textContent.replace(/\s+/g, ' ') : 'no card');
+
+  // 归档：完成 → 当天留在「已完成」，跨天自动进归档区，可恢复
+  fp.taskFilter = 'active'; fp.renderTasks(); await wait(60);
+  var lowCheck = d.querySelector('#taskList .task[data-id="' + tLow.id + '"] [data-check]');
+  if (lowCheck) { lowCheck.click(); await wait(60); }
+  chk('勾选完成不立刻进归档', tLow.completed === true && tLow.archived === false,
+    'completed=' + tLow.completed + ' archived=' + tLow.archived);
+  fp.taskFilter = 'done'; fp.renderTasks(); await wait(60);
+  chk('「已完成」筛选看得到当天完成的任务', !!d.querySelector('#taskList .task[data-id="' + tLow.id + '"]'));
+  tLow.completedAt = Date.now() - 2 * 86400000;
+  var swept = fp.archiveSweep();
+  chk('跨天完成后自动进归档区', tLow.archived === true && swept >= 1 && tLow.archivedAt === tLow.completedAt,
+    'archived=' + tLow.archived + ' swept=' + swept);
+  fp.renderTasks(); await wait(60);
+  chk('归档后不再出现在「已完成」', !d.querySelector('#taskList .task[data-id="' + tLow.id + '"]'));
+  fp.taskFilter = 'archived'; fp.renderTasks(); await wait(60);
+  var archRow = d.querySelector('#taskList .task[data-id="' + tLow.id + '"]');
+  chk('「已归档」筛选看得到并标注', !!archRow && archRow.textContent.indexOf('已归档') >= 0);
+  fp.taskFilter = 'active'; fp.renderTasks(); await wait(60);
+  chk('主列表默认只显示未完成的任务',
+    !d.querySelector('#taskList .task[data-id="' + tLow.id + '"]')
+    && !!d.querySelector('#taskList .task[data-id="' + tMid.id + '"]'));
+  fp.taskFilter = 'all'; fp.renderTasks(); await wait(60);
+  chk('「全部」筛选把归档任务也列出来', !!d.querySelector('#taskList .task[data-id="' + tLow.id + '"]'));
+  fp.taskFilter = 'archived'; fp.renderTasks(); await wait(60);
+  var archCheck = d.querySelector('#taskList .task[data-id="' + tLow.id + '"] [data-check]');
+  if (archCheck) { archCheck.click(); await wait(60); }
+  chk('归档任务可恢复为进行中',
+    tLow.archived === false && tLow.completed === false && tLow.completedAt === null,
+    'archived=' + tLow.archived + ' completed=' + tLow.completed);
+
+  // 窄屏：320 宽不溢出、行高 ≥ 56dp、触控区 ≥ 48dp
+  f.style.width = '320px';
+  fp.switchView('tasks');
+  fp.taskFilter = 'all'; fp.taskSort = 'prio'; fp.renderTasks();
+  await wait(120);
+  chk('320 宽任务页不横向溢出', d.documentElement.scrollWidth <= 320,
+    'scrollWidth=' + d.documentElement.scrollWidth + ' clientWidth=' + d.documentElement.clientWidth);
+  var taskRowEl = d.querySelector('#taskList .task');
+  chk('任务行高 ≥ 56dp', !!taskRowEl && taskRowEl.getBoundingClientRect().height >= 56,
+    taskRowEl ? Math.round(taskRowEl.getBoundingClientRect().height) : 'no row');
+  var playRect = d.querySelector('#taskList .task .play').getBoundingClientRect();
+  var checkRect = d.querySelector('#taskList .task .check').getBoundingClientRect();
+  chk('勾选与快捷开始触控区 ≥ 48dp',
+    playRect.width >= 48 && playRect.height >= 48 && checkRect.width >= 48 && checkRect.height >= 48,
+    Math.round(playRect.width) + 'x' + Math.round(playRect.height) + ' / ' + Math.round(checkRect.width) + 'x' + Math.round(checkRect.height));
+  f.style.width = '390px';
+  fp.taskFilter = 'active';
+  fp.renderTasks();
+  await wait(60);
+
   // ---- 计时器 ----
   fp.switchView('focus');
   fp.startTimer();
@@ -56,6 +250,33 @@ async function runTests() {
   chk('暂停', S.timer.running === false, 'remain=' + S.timer.remain);
   fp.startTimer(); fp.resetTimer();
   chk('重置回满', S.timer.remain === fp.DUR(S.timer.mode), 'remain=' + S.timer.remain);
+
+  // ---- 重置 vs 清档：两个按钮各管各的（曾因 id 重名被绑成同一个）----
+  fp.closeSheet();
+  fp.flushSave();
+  fp.switchView('focus');
+  await wait(40);
+  d.querySelector('#btnTimerReset').click();
+  var mask = d.querySelector('#mask');
+  chk('专注页重置只重置本轮计时，不弹清档确认',
+    !mask.classList.contains('on') && S.timer.remain === fp.DUR(S.timer.mode),
+    'sheetOn=' + mask.classList.contains('on') + ' remain=' + S.timer.remain);
+  chk('专注页重置不清存档', !!w.localStorage.getItem('focuspet.state.v1'));
+  var ptsKeep = S.points, tasksKeep = S.tasks.length;
+  fp.switchView('me');
+  d.querySelector('#btnClearAll').click();
+  var doClear = d.querySelector('#sheetBody #doClearAll');
+  chk('设置页清空所有数据有二次确认',
+    mask.classList.contains('on') && !!doClear,
+    'sheetOn=' + mask.classList.contains('on') + ' hasConfirm=' + !!doClear);
+  var cancelBtn = doClear ? doClear.parentNode.querySelector('[data-close]') : null;
+  if (cancelBtn) cancelBtn.click();
+  await wait(200);
+  chk('取消清档后数据与存档原样保留',
+    S.points === ptsKeep && S.tasks.length === tasksKeep && !!w.localStorage.getItem('focuspet.state.v1'),
+    'points=' + ptsKeep + '→' + S.points + ' tasks=' + tasksKeep + '→' + S.tasks.length +
+    ' store=' + !!w.localStorage.getItem('focuspet.state.v1'));
+  fp.switchView('focus');
 
   // ---- 单次结算 ----
   var before = S.points, r0 = S.timer.round;
@@ -68,21 +289,46 @@ async function runTests() {
   chk('写入日志', S.logs.length >= 1 && S.logs[0].type === 'focus', 'logs=' + S.logs.length + ' first=' + JSON.stringify(S.logs[0]));
   fp.closeSheet();
 
-  // ---- 四连击 ----
-  var base = S.timer.round, cyc = S.settings.longEvery || 4, comboDelta = 0, comboRound = 0;
-  for (var i = 1; i <= cyc; i++) {
+  // ---- 四连击与长休：必须同一边界（第 longEvery 个番茄）----
+  // 规则：round 是「当前这一轮专注的序号」，跑完序号 = longEvery 的那一轮，
+  //      既给四连击 +15，也紧接着进长休；之前第 3 个番茄就长休、第 4 个才给奖励是 bug。
+  var cyc = S.settings.longEvery || 4;
+  var keepGoal = S.settings.dailyGoal;
+  S.settings.dailyGoal = 999;              // 别让「达成今日目标 +20」混进单轮收益
+  S.timer.taskId = null;                   // 也别让任务绑定 +2 进来
+  S.timer.round = 1;                       // 从循环起点数，不受前面用例影响
+  S.timer.mode = 'focus';
+  var marks = [];
+  for (var i = 1; i <= cyc * 2; i++) {
     var p0 = S.points, rBefore = S.timer.round;
     S.timer.mode = 'focus'; S.timer.running = true; S.timer.endAt = Date.now() - 1000;
     fp.completeSession();
     var dlt = S.points - p0;
-    if (rBefore % cyc === 0) { comboDelta = dlt; comboRound = rBefore; }
     fp.closeSheet();
-    await wait(40);
+    await wait(30);
+    marks.push({ round: rBefore, gained: dlt, next: S.timer.mode, after: S.timer.round });
   }
-  chk('连续 ' + cyc + ' 轮 round 精确累加', S.timer.round === base + cyc, 'round ' + base + '→' + S.timer.round);
-  chk('第 ' + comboRound + ' 轮触发四连击奖励', comboDelta >= 25, '该轮 +' + comboDelta);
-  chk('循环结束模式正确', S.timer.mode === (S.timer.round % cyc === 0 ? 'long' : 'short'),
-    'mode=' + S.timer.mode + ' round=' + S.timer.round + ' remain=' + S.timer.remain + 's');
+  S.settings.dailyGoal = keepGoal;
+  var baseGain = marks[0].gained;          // 普通一轮的收益（10 + 小屋加成）
+  chk('连续 ' + (cyc * 2) + ' 轮 round 精确累加', S.timer.round === 1 + cyc * 2,
+    'round 1→' + S.timer.round);
+  var combo = marks.filter(function (m) { return m.gained >= baseGain + 15; });
+  chk('四连击只落在第 ' + cyc + ' 轮与第 ' + (cyc * 2) + ' 轮',
+    combo.length === 2 && combo[0].round === cyc && combo[1].round === cyc * 2,
+    'base=' + baseGain + ' ' + JSON.stringify(combo));
+  chk('四连击与长休同一边界：第 ' + cyc + ' 轮跑完同时给奖励并进长休',
+    marks[cyc - 1].next === 'long' && marks[cyc - 1].gained === baseGain + 15,
+    'round=' + marks[cyc - 1].round + ' mode=' + marks[cyc - 1].next + ' +' + marks[cyc - 1].gained);
+  chk('长休之前的轮次都只进短休、也没有四连击',
+    marks.slice(0, cyc - 1).every(function (m) { return m.next === 'short' && m.gained === baseGain; }),
+    marks.slice(0, cyc - 1).map(function (m) { return m.round + ':' + m.next + '+ ' + m.gained; }).join(' '));
+  chk('下一循环从 1 重新数，且每一圈末尾都进长休',
+    marks[cyc - 1].after === cyc + 1 && marks[cyc * 2 - 1].next === 'long',
+    'after=' + marks[cyc - 1].after + ' last=' + marks[cyc * 2 - 1].next);
+  chk('轮次判据只有一个来源（isCycleEndRound 与四连击/长休一致）',
+    [1, 2, 3, 4, 5, 6, 7, 8].every(function (r) {
+      return fp.isCycleEndRound(r, cyc) === (r % cyc === 0);
+    }) && fp.cycleEvery() === cyc, 'cyc=' + cyc);
 
   // ---- 商店 ----
   fp.switchView('shop');
@@ -100,6 +346,14 @@ async function runTests() {
   fp.useFood('apple');
   chk('喂食提升饱食度', Math.round(S.pet.hunger) > 40, 'hunger 40→' + Math.round(S.pet.hunger) + ' apple=' + (S.inventory.apple || 0));
 
+  // ---- 宠物互动仍可用（改成小屋场景后不能砸掉）----
+  S.pet.energy = 60;
+  fp.petAction('play');
+  chk('玩耍仍可用', S.pet.energy < 60, 'energy=60→' + Math.round(S.pet.energy));
+  S.pet.clean = 30;
+  fp.petAction('bath');
+  chk('洗澡仍可用', S.pet.clean > 30, 'clean 30→' + Math.round(S.pet.clean));
+
   // ---- 签到 ----
   var s0 = S.points;
   fp.signIn();
@@ -109,11 +363,716 @@ async function runTests() {
   var snap = fp.exportData();
   fp.closeSheet();
   chk('导出生成 JSON', typeof snap === 'string' && snap.length > 200, 'len=' + (snap ? snap.length : 0));
+  var snapObj = JSON.parse(snap);
+  chk('备份带上小屋字段', snapObj.v === 8 && !!snapObj.hut && Array.isArray(snapObj.hut.built)
+    && Array.isArray(snapObj.hut.zones) && snapObj.hut.zones[0] === 'main',
+    'v=' + snapObj.v + ' hut=' + JSON.stringify(snapObj.hut));
+  chk('备份带上宠物数组与装饰', Array.isArray(snapObj.pets) && snapObj.pets.length >= 1
+    && !('pet' in snapObj) && typeof snapObj.activePet === 'number'
+    && !!snapObj.deco && Array.isArray(snapObj.deco.owned) && snapObj.settings.weather === 'auto',
+    'pets=' + (snapObj.pets || []).length + ' deco=' + JSON.stringify(snapObj.deco) + ' weather=' + (snapObj.settings || {}).weather);
+  chk('备份带上任务新字段', Array.isArray(snapObj.tasks) && snapObj.tasks.length >= 3
+    && snapObj.tasks.every(function (t) {
+      return fp.PRIOS.indexOf(t.prio) >= 0 && 'due' in t && Array.isArray(t.steps)
+        && typeof t.archived === 'boolean' && 'archivedAt' in t;
+    }), JSON.stringify(snapObj.tasks.map(function (t) { return t.title + ':' + t.prio; })));
+  chk('备份带上小屋动态开关', !!snapObj.settings && snapObj.settings.livePet === true,
+    JSON.stringify(snapObj.settings));
   var ptsKeep = S.points;
   S.points = 9999;
+  S.hut.mat = 4321; S.hut.built = ['lamp'];
   var impOk = fp.importText(snap);
   var S2 = fp.S;
-  chk('导入恢复进度', impOk === true && S2.points === ptsKeep, 'points 9999→' + S2.points + ' impOk=' + impOk);
+  chk('导入恢复进度', impOk.ok === true && S2.points === ptsKeep, 'points 9999→' + S2.points + ' impOk=' + impOk.ok);
+  chk('导入恢复小屋（不串味）', S2.hut.mat === snapObj.hut.mat && S2.hut.built.length === snapObj.hut.built.length,
+    JSON.stringify(S2.hut));
+
+  // ---- 导入校验 ----
+  var bad1 = fp.validateBackup('这不是 JSON');
+  chk('校验：非 JSON 被拒', bad1.ok === false && bad1.problems.length > 0, bad1.problems[0]);
+  var bad2 = fp.validateBackup(JSON.stringify({ v: 1, points: 10 }));
+  chk('校验：缺 pet/timer 被拒', bad2.ok === false && /pet/.test(bad2.problems.join('|')), JSON.stringify(bad2.problems));
+  var bad3 = fp.validateBackup(JSON.stringify({ v: 2, points: 'abc', pet: {}, timer: {} }));
+  chk('校验：非数字被拒', bad3.ok === false && /points/.test(bad3.problems.join('|')), JSON.stringify(bad3.problems));
+
+  var pBefore = fp.S.points, petBefore = fp.S.pet.name;
+  var badImp = fp.importText('{"points":520}');
+  chk('坏备份不导入也不清空', badImp.ok === false && fp.S.points === pBefore && fp.S.pet.name === petBefore,
+    'points=' + fp.S.points + ' impOk=' + badImp.ok);
+
+  var soft = JSON.parse(snap);
+  soft.pet = soft.pets[0];            // 老版单宠物字段：也应当被接受
+  soft.pets = undefined;
+  delete soft.pets;
+  soft.pet.hunger = 260;
+  soft.logs.push({ bad: 1 });
+  var softRes = fp.validateBackup(JSON.stringify(soft));
+  chk('越界数值修正并给出提示', softRes.ok === true && softRes.data.pets[0].hunger === 100 && softRes.warns.length >= 2,
+    'hunger=' + (softRes.data && softRes.data.pets[0].hunger) + ' warns=' + JSON.stringify(softRes.warns));
+
+  var badHut = JSON.parse(snap);
+  badHut.hut = { mat: 'x', built: ['rug', 'nope'] };
+  var bhRes = fp.validateBackup(JSON.stringify(badHut));
+  chk('小屋脏数据被清洗', bhRes.ok === true && bhRes.data.hut.mat === 0 && bhRes.data.hut.built.length === 0
+    && bhRes.warns.length >= 1, JSON.stringify(bhRes.data && bhRes.data.hut) + ' warns=' + JSON.stringify(bhRes.warns));
+
+  var badZone = JSON.parse(snap);
+  badZone.hut.zones = ['main', 'yard'];          // 还没建后院，分区是手改进去的
+  var bzRes = fp.validateBackup(JSON.stringify(badZone));
+  chk('分区与建造进度不符会被校正', bzRes.ok === true && bzRes.data.hut.zones.join() === 'main'
+    && bzRes.warns.length >= 1, JSON.stringify(bzRes.data && bzRes.data.hut.zones) + ' warns=' + JSON.stringify(bzRes.warns));
+
+  var badLive = JSON.parse(snap);
+  badLive.settings.livePet = 'yes';
+  var blRes = fp.validateBackup(JSON.stringify(badLive));
+  chk('小屋动态开关非布尔值被修正', blRes.ok === true && blRes.data.settings.livePet === true
+    && blRes.warns.length >= 1, 'livePet=' + (blRes.data && blRes.data.settings.livePet) + ' warns=' + JSON.stringify(blRes.warns));
+
+  // 任务新字段：优先级非法 / 日期非法 / 子步骤超限 / 没完成却带归档标记
+  var badTask = JSON.parse(snap);
+  badTask.tasks = [{
+    id: 'x1', title: '脏任务', prio: 'urgent', due: '2026-13-45', archived: true,
+    steps: [1, 2, 3, 4, 5, 6, 7].map(function (i) { return { title: '步' + i }; })
+  }];
+  var btRes = fp.validateBackup(JSON.stringify(badTask));
+  var bt = btRes.data && btRes.data.tasks && btRes.data.tasks[0];
+  chk('任务脏字段被清洗（优先级/日期/子步骤/归档）',
+    btRes.ok === true && !!bt && bt.prio === 'mid' && bt.due === null && bt.steps.length === 5
+    && bt.archived === false && btRes.warns.length >= 3,
+    JSON.stringify(bt) + ' warns=' + JSON.stringify(btRes.warns));
+
+  var badDue = JSON.parse(snap);
+  var keepTask = badDue.tasks[0];
+  keepTask.due = '2026-12-31';
+  keepTask.prio = 'high';
+  keepTask.steps = [{ title: '一步', done: true }];
+  var bdRes = fp.validateBackup(JSON.stringify(badDue));
+  var bdTasks = bdRes.data.tasks;
+  chk('合法的任务新字段被保留', bdRes.ok === true && bdTasks.some(function (t) {
+    return t.due === '2026-12-31' && t.prio === 'high' && t.steps.length === 1 && t.steps[0].done === true;
+  }), JSON.stringify(bdTasks[0]));
+
+  // ---- 历史快照 ----
+  fp.clearSnapshots();
+  fp.flushSave();
+  chk('保存后自动留快照', fp.readSnapshots().length === 1, 'n=' + fp.readSnapshots().length);
+  fp.maybeSnapshot(JSON.stringify(fp.S), true);
+  var sn2 = fp.readSnapshots();
+  chk('快照可追加', sn2.length === 2 && sn2[0].ts >= sn2[1].ts, 'n=' + sn2.length);
+  for (var si = 0; si < 6; si++) { fp.S.points += 1; fp.maybeSnapshot(JSON.stringify(fp.S), true); }
+  chk('快照轮转不超过 3 份', fp.readSnapshots().length === 3, 'n=' + fp.readSnapshots().length);
+
+  var newest = fp.readSnapshots()[0];
+  var ptsSnap = JSON.parse(newest.json).points;
+  fp.S.points = 12345;
+  var rs = fp.validateBackup(newest.json);
+  fp.applyImported(rs.data);
+  chk('快照可恢复并覆盖当前进度', fp.S.points === ptsSnap, 'points=' + fp.S.points + ' expect=' + ptsSnap);
+
+  // ---- 按天统计 ----
+  var todayDaily = fp.Daily.day(fp.S);
+  var focusLogs = fp.S.logs.filter(function (l) { return l.type === 'focus'; }).length;
+  chk('日聚合记录今天的番茄', todayDaily.p === focusLogs && todayDaily.m > 0,
+    'daily.p=' + todayDaily.p + ' logs=' + focusLogs + ' daily.m=' + todayDaily.m);
+  chk('日聚合记录积分收支', todayDaily.pi > 0, 'pi=' + todayDaily.pi + ' po=' + todayDaily.po);
+  chk('日聚合保留每日字段', ['p', 'm', 't', 'pi', 'po'].every(function (k) { return k in todayDaily; }),
+    JSON.stringify(todayDaily));
+
+  fp.switchView('me');
+  await wait(80);
+  var cols7 = d.querySelectorAll('#statsBody .chart .col').length;
+  chk('统计区块渲染 7 天柱状图', cols7 === 7, 'cols=' + cols7);
+  var kps = d.querySelectorAll('#statsBody .stat-card').length;
+  chk('统计卡片 4 张', kps === 4, 'n=' + kps);
+  var btn30 = d.querySelector('#statsBody #statsSeg [data-d="30"]');
+  if (btn30) { btn30.click(); await wait(60); }
+  chk('切换到 30 天', d.querySelectorAll('#statsBody .chart .col').length === 30,
+    'cols=' + d.querySelectorAll('#statsBody .chart .col').length);
+  chk('快照入口已绑定', !!d.querySelector('#btnSnapshots'));
+
+  // ---- 小屋：状态 / 场景 / 材料产出 ----
+  fp.switchView('pet');      // 后面的尺寸断言需要宠物页真的在显示
+  await wait(80);
+  S = fp.S;   // 导入/恢复会重建 S，这里重新取当前存档对象
+  var hut = fp.S.hut;
+  chk('存档有小屋字段', !!hut && Array.isArray(hut.built) && hut.mat >= 0, JSON.stringify(hut));
+  chk('空屋只有主屋一个分区', Array.isArray(hut.zones) && hut.zones.join() === 'main', JSON.stringify(hut.zones));
+  chk('建造面板 12 行', d.querySelectorAll('#hutBuild .hut-row').length === 12,
+    'rows=' + d.querySelectorAll('#hutBuild .hut-row').length);
+  chk('建造面板按分区成组', d.querySelectorAll('#hutBuild .hut-group').length === 3,
+    'groups=' + d.querySelectorAll('#hutBuild .hut-group').length);
+  chk('空屋也画出场景', !!d.querySelector('#hutScene svg .hut-window'));
+  chk('顶栏木料与存档一致', d.querySelector('#matNum').textContent === String(hut.mat),
+    d.querySelector('#matNum').textContent + ' vs ' + hut.mat);
+  chk('材料数量与专注时长挂钩',
+    fp.matGain(25) === 2 && fp.matGain(30) === 3 && fp.matGain(45) === 4 && fp.matGain(60) === 4,
+    [25, 30, 45, 60].map(function (m) { return m + '分→' + fp.matGain(m); }).join(' '));
+  chk('家具加成一开始是空的', fp.hutPerkSummary().length === 0, fp.hutPerkSummary().join(' · '));
+
+  var m0 = fp.S.hut.mat, pt0 = fp.S.points;
+  S.timer.mode = 'focus'; S.timer.running = true; S.timer.endAt = Date.now() - 1000;
+  fp.completeSession();
+  var dMat = fp.S.hut.mat - m0, dPts = fp.S.points - pt0;
+  chk('番茄同时结算积分与木料', dPts >= 10 && dMat === fp.matGain(fp.S.settings.focus),
+    'pts+' + dPts + ' 木料+' + dMat);
+  fp.closeSheet();
+
+  // ---- 小屋：建造顺序 / 扣料 / 场景出现 / 点击反馈 ----
+  fp.S.hut.mat = 0; fp.S.hut.built = []; fp.S.hut.zones = ['main'];
+  fp.renderHut();
+  chk('木料不足时建不了', fp.buildHutItem('lamp') === false && fp.S.hut.built.length === 0,
+    'built=' + fp.S.hut.built.length + ' mat=' + fp.S.hut.mat);
+  fp.S.hut.mat = 100;
+  chk('必须按建造顺序来', fp.buildHutItem('rug') === false && fp.S.hut.built.length === 0,
+    JSON.stringify(fp.S.hut.built));
+  chk('建地灯成功并扣 4 木料', fp.buildHutItem('lamp') === true && fp.S.hut.mat === 96
+    && fp.S.hut.built.join() === 'lamp', 'mat=' + fp.S.hut.mat + ' built=' + fp.S.hut.built.join());
+  chk('建好的地灯真的出现在场景里', !!d.querySelector('#hutScene [data-item="lamp"]'));
+  chk('没建的不会出现', !d.querySelector('#hutScene [data-item="rug"]'));
+
+  var lampG = d.querySelector('#hutScene [data-item="lamp"]');
+  var toastEl = d.querySelector('#toast');
+  var mood0 = fp.S.pet.mood;
+  if (lampG) lampG.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  await wait(60);
+  chk('点场景物件有简短反馈', toastEl.classList.contains('on') && toastEl.textContent.length > 0,
+    toastEl.textContent.slice(0, 18));
+  chk('点物件不会误触发抚摸', Math.round(fp.S.pet.mood) === Math.round(mood0), 'mood ' + Math.round(mood0) + '→' + Math.round(fp.S.pet.mood));
+
+  ['rug', 'plant', 'shelf', 'art'].forEach(function (id) { fp.buildHutItem(id); });
+  chk('主屋五件都能建起来', fp.S.hut.built.length === 5 && d.querySelectorAll('#hutScene [data-item]').length === 5,
+    'built=' + fp.S.hut.built.length + ' nodes=' + d.querySelectorAll('#hutScene [data-item]').length);
+  chk('主屋建完只花掉 66 木料', fp.S.hut.mat === 100 - 66, 'mat=' + fp.S.hut.mat);
+  chk('主屋建完还有中期目标', !!fp.hutNextItem() && fp.hutNextItem().id === 'bay',
+    fp.hutNextItem() && fp.hutNextItem().name);
+
+  // ---- 小屋扩建：世界横向长大 ----
+  chk('扩建前世界只有主屋那么宽', fp.HutScene.worldWidth(fp.S.hut.zones) === 330,
+    'w=' + fp.HutScene.worldWidth(fp.S.hut.zones));
+  chk('扩建前场景里没有窗边一角', !d.querySelector('#hutScene [data-zone="bay"]'));
+  fp.S.hut.mat = 1000;
+  fp.renderHut();
+  chk('建窗边一角扣 30 木料', fp.buildHutItem('bay') === true && fp.S.hut.mat === 970, 'mat=' + fp.S.hut.mat);
+  chk('扩建后多出窗边一角分区', fp.S.hut.zones.join() === 'main,bay', fp.S.hut.zones.join());
+  chk('世界跟着变宽到 480', fp.HutScene.worldWidth(fp.S.hut.zones) === 480,
+    'w=' + fp.HutScene.worldWidth(fp.S.hut.zones));
+  chk('场景真的画出窗边一角', !!d.querySelector('#hutScene [data-zone="bay"] .hut-sill'));
+  chk('舞台宽度与世界同步', d.querySelector('#petStage').dataset.world === '480'
+    && d.querySelector('#hutCanvas').style.getPropertyValue('--hut-w') === '480',
+    'dataset=' + d.querySelector('#petStage').dataset.world + ' css=' + d.querySelector('#hutCanvas').style.getPropertyValue('--hut-w'));
+  chk('世界比舞台宽，可以左右滑动',
+    d.querySelector('#hutWorld').scrollWidth > d.querySelector('#hutWorld').clientWidth + 20,
+    'scroll=' + d.querySelector('#hutWorld').scrollWidth + ' client=' + d.querySelector('#hutWorld').clientWidth);
+  chk('宠物落点换算成世界百分比',
+    /^\d+(\.\d+)?%$/.test(d.querySelector('#petStage').style.getPropertyValue('--pet-x-home')),
+    d.querySelector('#petStage').style.getPropertyValue('--pet-x-home'));
+
+  ['cushion', 'desk'].forEach(function (id) { fp.buildHutItem(id); });
+  chk('窗边一角三件建完', fp.S.hut.built.length === 8 && fp.S.hut.mat === 1000 - 30 - 38 - 48,
+    'built=' + fp.S.hut.built.length + ' mat=' + fp.S.hut.mat);
+  chk('建后院围栏后世界再变宽', fp.buildHutItem('yard') === true
+    && fp.S.hut.zones.join() === 'main,bay,yard'
+    && fp.HutScene.worldWidth(fp.S.hut.zones) === 650,
+    fp.S.hut.zones.join() + ' w=' + fp.HutScene.worldWidth(fp.S.hut.zones));
+  ['bench', 'pond', 'lantern'].forEach(function (id) { fp.buildHutItem(id); });
+  chk('十二件全部建起来', fp.S.hut.built.length === 12
+    && d.querySelectorAll('#hutScene [data-item]').length === 10
+    && d.querySelectorAll('#hutScene [data-zone]').length === 2,
+    'built=' + fp.S.hut.built.length + ' 物件=' + d.querySelectorAll('#hutScene [data-item]').length
+    + ' 分区=' + d.querySelectorAll('#hutScene [data-zone]').length);
+  chk('全部建完正好扣掉剩余总价', fp.S.hut.mat === 1000 - (fp.HUT_TOTAL - 66),
+    'mat=' + fp.S.hut.mat + ' 全屋总价=' + fp.HUT_TOTAL);
+  chk('全部建完后没有可建项', fp.hutNextItem() === null);
+  chk('顶栏木料跟着扣减', d.querySelector('#matNum').textContent === String(fp.S.hut.mat),
+    d.querySelector('#matNum').textContent);
+
+  // ---- 小屋物件的作用：克制、只减负 ----
+  var perk = fp.hutPerks();
+  chk('书架 + 书桌各 +1 专注积分', perk.focusPts === 2, JSON.stringify(perk));
+  chk('挂画让完成专注时心情 +2', perk.sessionMood === 2, JSON.stringify(perk));
+  chk('衰减类加成全部有上限', perk.moodDecay > 0 && perk.moodDecay <= 0.5
+    && perk.cleanDecay > 0 && perk.cleanDecay <= 0.5
+    && perk.energyDecay > 0 && perk.energyDecay <= 0.5
+    && perk.nightMoodDecay > 0 && perk.nightMoodDecay <= 0.5, JSON.stringify(perk));
+  chk('加成翻译成人话给玩家看', fp.hutPerkSummary().join('|').indexOf('专注 +2 积分') >= 0,
+    fp.hutPerkSummary().join(' · '));
+  chk('建造面板写明每件的加成',
+    d.querySelector('#hutBuild').textContent.indexOf('专注 +1 积分') >= 0
+    && d.querySelector('#hutBuild').textContent.indexOf('清洁衰减 -15%') >= 0);
+
+  var savedBuilt = fp.S.hut.built.slice();
+  var savedGoal = fp.S.settings.dailyGoal;
+  fp.S.settings.dailyGoal = 99;            // 别让「今日目标 +20」干扰下面的差值
+  function focusOnce(built) {
+    fp.S.hut.built = built.slice();
+    fp.S.timer.round = 1; fp.S.timer.taskId = null;
+    fp.S.timer.mode = 'focus'; fp.S.timer.running = true; fp.S.timer.endAt = Date.now() - 1000;
+    var p0 = fp.S.points;
+    fp.completeSession();
+    fp.closeSheet();
+    return fp.S.points - p0;
+  }
+  var ptsBare = focusOnce(['lamp', 'rug', 'plant']);
+  var ptsPerk = focusOnce(savedBuilt);
+  chk('书架+书桌让每次专注多 2 积分', ptsPerk - ptsBare === 2, '无加成=' + ptsBare + ' 有加成=' + ptsPerk);
+
+  function moodOnce(built) {
+    fp.S.hut.built = built.slice();
+    fp.S.pet.mood = 50;
+    fp.S.timer.round = 1; fp.S.timer.mode = 'focus'; fp.S.timer.running = true;
+    fp.S.timer.endAt = Date.now() - 1000;
+    fp.completeSession();
+    fp.closeSheet();
+    return Math.round(fp.S.pet.mood);
+  }
+  var moodBare = moodOnce(['lamp', 'rug', 'plant']);
+  var moodArt = moodOnce(savedBuilt);
+  chk('挂画让完成时心情 +10 而不是 +8', moodBare === 58 && moodArt === 60,
+    '无挂画=' + moodBare + ' 有挂画=' + moodArt);
+
+  function decayOnce(built) {
+    fp.S.hut.built = built.slice();
+    fp.S.pet.lastTick = Date.now() - 3600000;
+    fp.S.pet.hunger = 100; fp.S.pet.mood = 100; fp.S.pet.energy = 100; fp.S.pet.clean = 100;
+    fp.decayPet();
+    return { mood: fp.S.pet.mood, clean: fp.S.pet.clean, energy: fp.S.pet.energy };
+  }
+  var dBare = decayOnce([]);
+  var dFull = decayOnce(savedBuilt);
+  chk('盆栽/水塘让清洁掉得更慢', dFull.clean > dBare.clean + 0.2,
+    '裸屋 ' + dBare.clean.toFixed(2) + ' → 满屋 ' + dFull.clean.toFixed(2));
+  chk('窗边一角让精力掉得更慢', dFull.energy > dBare.energy + 0.1,
+    '裸屋 ' + dBare.energy.toFixed(2) + ' → 满屋 ' + dFull.energy.toFixed(2));
+  chk('心情只会掉得更慢，不会更快', dFull.mood >= dBare.mood,
+    '裸屋 ' + dBare.mood.toFixed(2) + ' → 满屋 ' + dFull.mood.toFixed(2));
+  chk('加成克制：一小时差别不到 0.6 点',
+    (dBare.clean - dFull.clean) < 0.6 && (dBare.energy - dFull.energy) < 0.4,
+    '清洁差 ' + (dBare.clean - dFull.clean).toFixed(3) + ' 精力差 ' + (dBare.energy - dFull.energy).toFixed(3));
+
+  fp.S.hut.built = savedBuilt;
+  fp.S.settings.dailyGoal = savedGoal;
+  fp.S.pet.mood = 80; fp.S.pet.hunger = 82; fp.S.pet.energy = 78; fp.S.pet.clean = 76;
+  fp.renderHut();
+
+  // ---- 小屋动态：走动 / 打盹 / 可关掉 ----
+  var swLive = d.querySelector('#swLive');
+  var petBox = d.querySelector('#petBox');
+  chk('设置里有「小屋动态」开关', !!swLive && swLive.classList.contains('on'));
+  chk('夜里才打盹（与 20 点判定一致）', petBox.classList.contains('live-night') === fp.isNight(),
+    'night=' + fp.isNight() + ' cls=' + petBox.className);
+  swLive.click(); await wait(220);
+  chk('关掉后宠物不再游走', fp.S.settings.livePet === false && petBox.classList.contains('live-off'),
+    'livePet=' + fp.S.settings.livePet + ' cls=' + petBox.className);
+  chk('关掉的状态写进存档', JSON.parse(w.localStorage.getItem('focuspet.state.v1')).settings.livePet === false);
+  swLive.click(); await wait(220);
+  chk('再打开恢复游走', fp.S.settings.livePet === true && !petBox.classList.contains('live-off'),
+    'livePet=' + fp.S.settings.livePet);
+
+  // ---- 季节与天气：按月份自动换景，天气可手动（纯氛围）----
+  chk('四季覆盖 12 个月且按月份对应',
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].every(function (m) { return !!fp.seasonOf(m); })
+    && fp.seasonOf(3).id === 'spring' && fp.seasonOf(6).id === 'summer'
+    && fp.seasonOf(9).id === 'autumn' && fp.seasonOf(12).id === 'winter' && fp.seasonOf(1).id === 'winter',
+    [1, 3, 6, 9, 12].map(function (m) { return m + '→' + fp.seasonOf(m).id; }).join(' '));
+  chk('当前季节跟着真实月份走（不用手选）',
+    fp.seasonNow().id === fp.seasonOf(new Date().getMonth() + 1).id, fp.seasonNow().name);
+  var stageEl = d.querySelector('#petStage');
+  chk('舞台挂上季节 / 天气 / 装饰属性',
+    stageEl.dataset.season === fp.seasonNow().id
+    && ['clear', 'rain', 'snow'].indexOf(stageEl.dataset.weather) >= 0
+    && ['warm', 'mint', 'stripe'].indexOf(stageEl.dataset.wall) >= 0
+    && ['wood', 'stone', 'tatami'].indexOf(stageEl.dataset.floor) >= 0
+    && ['plain', 'curtain', 'blind'].indexOf(stageEl.dataset.win) >= 0,
+    JSON.stringify({ s: stageEl.dataset.season, w: stageEl.dataset.weather, wall: stageEl.dataset.wall }));
+
+  // 同一套场景结构，只换 CSS 变量：四季的窗外天色必须不一样
+  var skyOf = function (season) {
+    stageEl.dataset.season = season;
+    return w.getComputedStyle(stageEl).getPropertyValue('--hut-sky-1').trim();
+  };
+  var skySpring = skyOf('spring'), skyWinter = skyOf('winter'), skyAutumn = skyOf('autumn');
+  chk('换季节会换窗外配色（纯 CSS 变量）',
+    !!skySpring && !!skyWinter && skySpring !== skyWinter && skyWinter !== skyAutumn,
+    [skySpring, skyWinter, skyAutumn].join(' / '));
+  var vis = function (sel) { var el = d.querySelector(sel); return el ? w.getComputedStyle(el).display : 'none'; };
+  stageEl.dataset.season = 'spring';
+  chk('场景里只露当前季节那一组小景',
+    vis('#hutScene .sea-spring') !== 'none' && vis('#hutScene .sea-winter') === 'none',
+    'spring=' + vis('#hutScene .sea-spring') + ' winter=' + vis('#hutScene .sea-winter'));
+  fp.applyPetScene();
+  chk('季节改回真实月份', stageEl.dataset.season === fp.seasonNow().id, stageEl.dataset.season);
+
+  // 天气：手动切换只影响氛围，不动任何数值
+  var ptsW = fp.S.points, matW = fp.S.hut.mat, perksW = JSON.stringify(fp.hutPerks());
+  fp.setWeather('snow');
+  chk('手动切到雪天：雪落、雨收',
+    fp.S.settings.weather === 'snow' && stageEl.dataset.weather === 'snow'
+    && vis('#hutScene .wx-snow') !== 'none' && vis('#hutScene .wx-rain') === 'none',
+    'weather=' + stageEl.dataset.weather + ' snow=' + vis('#hutScene .wx-snow'));
+  fp.setWeather('rain');
+  chk('手动切到雨天', stageEl.dataset.weather === 'rain'
+    && vis('#hutScene .wx-rain') !== 'none' && vis('#hutScene .wx-snow') === 'none', stageEl.dataset.weather);
+  chk('天气不影响积分 / 木料 / 小屋加成',
+    fp.S.points === ptsW && fp.S.hut.mat === matW && JSON.stringify(fp.hutPerks()) === perksW,
+    'points=' + fp.S.points + ' mat=' + fp.S.hut.mat);
+  fp.setWeather('bad-id');
+  chk('非法天气取值被忽略', stageEl.dataset.weather === 'rain', stageEl.dataset.weather);
+  fp.setWeather('auto');
+  chk('天气可以回到跟随日期', fp.S.settings.weather === 'auto'
+    && ['clear', 'rain', 'snow'].indexOf(stageEl.dataset.weather) >= 0, stageEl.dataset.weather);
+  fp.setWeather('snow');
+  fp.flushSave();
+  chk('天气选择记进存档',
+    JSON.parse(w.localStorage.getItem('focuspet.state.v1')).settings.weather === 'snow');
+  fp.setWeather('auto');
+
+  // ---- 装饰：用积分买、随时换回，纯外观 ----
+  chk('三类装饰各 3 款（含默认款）',
+    fp.DECO_KINDS.every(function (k) { return fp.DECO[k].length >= 3; }),
+    fp.DECO_KINDS.map(function (k) { return k + '×' + fp.DECO[k].length; }).join(' '));
+  chk('装饰一律不带数值加成字段', fp.DECO_KINDS.every(function (k) {
+    return fp.DECO[k].every(function (it) { return it.eff === undefined && it.perk === undefined; });
+  }));
+  var deco0 = fp.S.deco;
+  chk('初始装饰是默认款且默认就拥有',
+    deco0.wall === 'warm' && deco0.floor === 'wood' && deco0.win === 'plain'
+    && deco0.owned.length === 3, JSON.stringify(deco0));
+  chk('没买过的款式不能直接换', fp.setDeco('wall', 'mint') === false && fp.S.deco.wall === 'warm',
+    fp.S.deco.wall);
+  var keepPts = fp.S.points;
+  fp.S.points = 0;
+  chk('积分不够买不了装饰', fp.buyDeco('wall', 'mint') === false && fp.S.deco.owned.length === 3,
+    'points=' + fp.S.points + ' owned=' + fp.S.deco.owned.length);
+  fp.S.points = 1000;
+  var ptsBuy = fp.S.points;
+  chk('用积分买下薄荷墙并直接换上',
+    fp.buyDeco('wall', 'mint') === true && fp.S.points === ptsBuy - 120
+    && fp.S.deco.wall === 'mint' && stageEl.dataset.wall === 'mint'
+    && fp.S.deco.owned.indexOf('wall:mint') >= 0,
+    'points ' + ptsBuy + '→' + fp.S.points + ' wall=' + fp.S.deco.wall);
+  chk('买过的款式随时能换回默认款，且不再扣钱',
+    fp.setDeco('wall', 'warm') === true && fp.S.deco.wall === 'warm'
+    && fp.S.points === ptsBuy - 120 && stageEl.dataset.wall === 'warm',
+    'wall=' + fp.S.deco.wall + ' points=' + fp.S.points);
+  chk('已拥有的款式再点一次只是切换，不会重复扣钱',
+    fp.buyDeco('wall', 'mint') === false && fp.S.points === ptsBuy - 120 && fp.S.deco.wall === 'mint',
+    'wall=' + fp.S.deco.wall + ' points=' + fp.S.points);
+  chk('地板与窗饰也能买能换',
+    fp.buyDeco('floor', 'stone') === true && stageEl.dataset.floor === 'stone'
+    && fp.buyDeco('win', 'blind') === true && stageEl.dataset.win === 'blind'
+    && vis('#hutScene .hut-blind') !== 'none',
+    'floor=' + fp.S.deco.floor + ' win=' + fp.S.deco.win);
+  fp.buyDeco('win', 'curtain');
+  chk('窗饰换款后旧款自动收起', fp.S.deco.win === 'curtain'
+    && vis('#hutScene .hut-curtain') !== 'none' && vis('#hutScene .hut-blind') === 'none',
+    'curtain=' + vis('#hutScene .hut-curtain') + ' blind=' + vis('#hutScene .hut-blind'));
+  chk('装饰不碰积分 / 木料 / 小屋加成',
+    JSON.stringify(fp.hutPerks()) === perksW && fp.S.hut.mat === matW, JSON.stringify(fp.hutPerks()));
+
+  fp.openDecoSheet();
+  await wait(80);
+  var sbDeco = d.querySelector('#sheetBody');
+  chk('布置面板有天气按钮与三组装饰',
+    sbDeco.querySelectorAll('#wxSeg [data-wx]').length === 4
+    && sbDeco.querySelectorAll('.deco-group').length === 3
+    && sbDeco.querySelectorAll('.deco-row').length === 9,
+    'wx=' + sbDeco.querySelectorAll('#wxSeg [data-wx]').length
+    + ' rows=' + sbDeco.querySelectorAll('.deco-row').length);
+  chk('正在用的款式标「使用中」而不是按钮',
+    sbDeco.querySelectorAll('.deco-cur').length === 3,
+    'cur=' + sbDeco.querySelectorAll('.deco-cur').length);
+  var floorBtn = sbDeco.querySelector('[data-deco="floor:wood"]');
+  chk('不在用的已拥有款式给「换上」按钮', !!floorBtn);
+  if (floorBtn) floorBtn.click();
+  await wait(60);
+  chk('面板里点一下就切换', fp.S.deco.floor === 'wood' && stageEl.dataset.floor === 'wood',
+    'floor=' + fp.S.deco.floor);
+  fp.closeSheet();
+
+  var badDeco = JSON.parse(fp.exportData());
+  fp.closeSheet();
+  badDeco.deco = { wall: 'stripe', floor: 'tatami', win: 'blind', owned: ['wall:stripe', 'nope:x', 5] };
+  var bdRes2 = fp.validateBackup(JSON.stringify(badDeco));
+  chk('装饰脏数据被清洗（不认识的丢掉，没买过的换回默认）',
+    bdRes2.ok === true && bdRes2.data.deco.wall === 'stripe'
+    && bdRes2.data.deco.floor === 'wood' && bdRes2.data.deco.win === 'plain'
+    && bdRes2.warns.length >= 1,
+    JSON.stringify(bdRes2.data && bdRes2.data.deco) + ' warns=' + JSON.stringify(bdRes2.warns));
+
+  // 还原到一个确定的状态，后面的断言好算
+  fp.S.deco = fp.normalizeDeco({
+    wall: 'mint', floor: 'stone', win: 'curtain',
+    owned: ['wall:mint', 'floor:stone', 'win:curtain']
+  });
+  fp.S.points = keepPts;
+  fp.applyPetScene(); fp.renderDecoCard();
+  chk('布置卡片写明当前季节 / 天气 / 款式',
+    d.querySelector('#decoCard').textContent.indexOf(fp.seasonName(fp.seasonNow().id)) >= 0
+    && d.querySelector('#decoCard').textContent.indexOf(fp.decoName('wall', 'mint')) >= 0
+    && !!d.querySelector('#decoNow').textContent,
+    d.querySelector('#decoNow').textContent);
+
+  // ---- 第二只宠物：状态独立、共用一份产出、偶尔互动 ----
+  chk('默认只有一只宠物，S.pet 指向当前那只',
+    Array.isArray(fp.S.pets) && fp.S.pets.length === 1 && fp.S.activePet === 0
+    && fp.S.pet === fp.S.pets[0], 'pets=' + fp.S.pets.length);
+  chk('切换条一开始带「领养」入口',
+    d.querySelectorAll('#petPick .pp-chip').length === 2
+    && !!d.querySelector('#petPick [data-pp="adopt"]'),
+    'chips=' + d.querySelectorAll('#petPick .pp-chip').length);
+  chk('只有一只时不画第二只', !d.querySelector('#petSvgMate'));
+  var pet1 = fp.S.pets[0], name1 = pet1.name;
+  var p2 = fp.adoptPet({ type: 'dog', variant: 1, name: '豆豆' });
+  chk('领养第二只成功且成为当前主角',
+    !!p2 && fp.S.pets.length === fp.PET_MAX && fp.S.activePet === 1 && fp.S.pet === p2,
+    'pets=' + fp.S.pets.length + ' active=' + fp.S.activePet);
+  chk('第二只有自己的一套状态与身份',
+    ['hunger', 'mood', 'energy', 'clean'].every(function (k) { return typeof p2[k] === 'number'; })
+    && p2.id !== pet1.id && p2.name === '豆豆' && p2.type === 'dog', JSON.stringify(p2));
+  chk('场景里同时有主角与缩小形态的第二只',
+    !!d.querySelector('#petBox #petSvg') && !!d.querySelector('#petMate #petSvgMate'),
+    'main=' + !!d.querySelector('#petBox #petSvg') + ' mate=' + !!d.querySelector('#petMate #petSvgMate'));
+  chk('切换条变成两只、领养入口收起',
+    d.querySelectorAll('#petPick .pp-chip').length === 2 && !d.querySelector('#petPick [data-pp="adopt"]'),
+    'chips=' + d.querySelectorAll('#petPick .pp-chip').length);
+  chk('最多两只：再领养会被拒', fp.adoptPet({ type: 'cat', name: '第三只' }) === null
+    && fp.S.pets.length === fp.PET_MAX, 'pets=' + fp.S.pets.length);
+
+  pet1.hunger = 90; p2.hunger = 40;
+  pet1.mood = 80; p2.mood = 50;
+  pet1.lastTick = p2.lastTick = Date.now() - 3600000;
+  fp.decayPet();
+  chk('两只宠物各自按自己的时间衰减',
+    Math.round(pet1.hunger) === 87 && Math.round(p2.hunger) === 37,
+    'pet1=' + pet1.hunger.toFixed(1) + ' pet2=' + p2.hunger.toFixed(1));
+
+  var mainHtmlBefore = d.querySelector('#petBox').innerHTML;
+  fp.switchPet(0);
+  chk('切换主角后状态面板换成第一只',
+    fp.S.activePet === 0 && fp.S.pet === pet1
+    && d.querySelector('#vHunger').textContent === String(Math.round(pet1.hunger))
+    && d.querySelector('#petName').textContent.indexOf(name1) >= 0,
+    'active=' + fp.S.activePet + ' vHunger=' + d.querySelector('#vHunger').textContent);
+  chk('切换主角后场景里的主次互换',
+    d.querySelector('#petBox').innerHTML !== mainHtmlBefore
+    && !!d.querySelector('#petBox #petSvg') && !!d.querySelector('#petMate #petSvgMate'));
+  fp.switchPet(1);
+  chk('切回第二只', fp.S.activePet === 1 && fp.S.pet === p2, fp.S.activePet + '/' + fp.S.pet.name);
+
+  function focusOncePts() {
+    fp.S.timer.round = 1; fp.S.timer.taskId = null;
+    fp.S.timer.mode = 'focus'; fp.S.timer.running = true; fp.S.timer.endAt = Date.now() - 1000;
+    var p0 = fp.S.points;
+    fp.completeSession();
+    fp.closeSheet();
+    return fp.S.points - p0;
+  }
+  var savedGoal2 = fp.S.settings.dailyGoal;
+  fp.S.settings.dailyGoal = 99;                 // 别让「今日目标 +20」干扰差值
+  var ptsTwo = focusOncePts();
+  var keepPets2 = fp.S.pets.slice();
+  fp.S.pets.length = 1; fp.S.activePet = 0;
+  var ptsOne = focusOncePts();
+  fp.S.pets.length = 0;
+  keepPets2.forEach(function (x) { fp.S.pets.push(x); });
+  fp.S.activePet = 1;
+  fp.S.settings.dailyGoal = savedGoal2;
+  chk('两只宠物共用同一份专注产出（不翻倍）', ptsTwo === ptsOne, '两只=' + ptsTwo + ' 一只=' + ptsOne);
+
+  var moodA = pet1.mood, moodB = p2.mood, ptsI = fp.S.points;
+  var line = fp.petInteract(true);
+  chk('两只靠近时冒一句对话气泡',
+    typeof line === 'string' && line.length > 0
+    && !!d.querySelector('#petRoom .bubble') && d.querySelector('#petRoom .bubble').textContent === line,
+    line);
+  chk('气泡里带两只的名字', line.indexOf(pet1.name) >= 0 || line.indexOf(p2.name) >= 0, line);
+  chk('互动不改任何数值',
+    pet1.mood === moodA && p2.mood === moodB && fp.S.points === ptsI,
+    'mood=' + pet1.mood + ' pts=' + fp.S.points);
+
+  fp.flushSave();
+  var raw2 = JSON.parse(w.localStorage.getItem('focuspet.state.v1'));
+  chk('两只宠物与当前主角都写进存档（pet 不重复写）',
+    Array.isArray(raw2.pets) && raw2.pets.length === 2 && raw2.activePet === 1
+    && raw2.pets[1].name === '豆豆' && !('pet' in raw2),
+    'pets=' + (raw2.pets || []).length + ' active=' + raw2.activePet);
+
+  // 320 宽：宠物页不溢出、切换条 / 布置按钮 ≥48dp
+  f.style.width = '320px';
+  fp.switchView('pet');
+  await wait(180);
+  chk('320 宽宠物页不横向溢出', d.documentElement.scrollWidth <= 320,
+    'scrollWidth=' + d.documentElement.scrollWidth);
+  var chipRect = d.querySelector('#petPick .pp-chip').getBoundingClientRect();
+  var decoBtnRect = d.querySelector('#decoCard .use-btn').getBoundingClientRect();
+  chk('宠物切换条与布置按钮触控区 ≥48dp',
+    chipRect.height >= 48 && decoBtnRect.height >= 48 && decoBtnRect.right <= 320,
+    Math.round(chipRect.height) + 'dp / ' + Math.round(decoBtnRect.height) + 'dp right='
+    + Math.round(decoBtnRect.right));
+  f.style.width = '390px';
+  await wait(140);
+
+  // ---- 成就与里程碑 ----
+  var A = fp.Achievements, Yb = fp.Yearbook, SA = fp.S;
+  chk('成就共 16 个', A.ALL.length === 16, 'n=' + A.ALL.length);
+  var uniq = {}, dup = 0;
+  A.ALL.forEach(function (a) { if (uniq[a.id]) dup++; uniq[a.id] = 1; });
+  chk('成就 id 不重复', dup === 0, 'dup=' + dup);
+  var usedCats = {};
+  A.ALL.forEach(function (a) { usedCats[a.cat] = 1; });
+  chk('成就覆盖六个类别', A.CATS.length === 6 && A.CATS.every(function (c) { return usedCats[c.id]; }),
+    A.CATS.map(function (c) { return c.name + '(' + A.ALL.filter(function (a) { return a.cat === c.id; }).length + ')'; }).join(' '));
+
+  var ffTs = A.unlockedAt(SA, 'first_focus');
+  chk('完成专注后解锁「第一颗番茄」', A.isOn(SA, 'first_focus'), String(ffTs));
+  chk('达成的成就带时间戳', typeof ffTs === 'number' && ffTs > 0, String(ffTs));
+  chk('建成物件后解锁「第一件家当」', A.isOn(SA, 'first_build'), JSON.stringify(SA.ach.unlocked));
+  chk('买过东西后解锁「第一次逛街」', A.isOn(SA, 'first_shop'));
+  chk('签到后解锁「第一次签到」', A.isOn(SA, 'first_sign'));
+  chk('建造时间写进存档（年鉴按它归月）', typeof SA.hut.builtAt.lamp === 'number',
+    JSON.stringify(SA.hut.builtAt));
+  chk('累计番茄成就进度现算（不入档）', A.cur(SA, A.get('pomo_10')) === SA.totalPomodoros,
+    'cur=' + A.cur(SA, A.get('pomo_10')) + ' total=' + SA.totalPomodoros);
+  chk('成就存档里只有达成时间，没有重复存进度',
+    Object.keys(SA.ach.unlocked).every(function (k) {
+      var v = SA.ach.unlocked[k];
+      return !!A.get(k) && (v === null || typeof v === 'number');
+    }), JSON.stringify(SA.ach.unlocked));
+  chk('还没到 200 颗就不解锁', SA.totalPomodoros < 200 && !A.isOn(SA, 'pomo_200'), 'total=' + SA.totalPomodoros);
+
+  // 隔离的探针存档：验证「连续天数 / 单日」两类成就（不碰真实进度）
+  var probe = fp.wirePetRef(JSON.parse(JSON.stringify(SA)));
+  probe.ach = { unlocked: {} };
+  probe.totalPomodoros = 0;
+  probe.logs = []; probe.ledger = []; probe.tasks = [];
+  probe.streak = { lastCheck: null, count: 0, best: 0 };
+  probe.pets.forEach(function (p) { p.bondTotal = 0; });
+  probe.hut = { mat: 0, matTotal: 0, built: [], builtAt: {}, zones: ['main'] };
+  probe.daily = {};
+  ['2026-01-05', '2026-01-06', '2026-01-07'].forEach(function (k) {
+    probe.daily[k] = { p: 2, m: 60, t: 0, pi: 0, po: 0 };
+  });
+  probe.daily['2026-01-08'] = { p: 1, m: 200, t: 0, pi: 0, po: 0 };   // 单日 200 分钟
+  var fresh = A.check(probe).map(function (a) { return a.id; });
+  chk('连续 3 天解锁 streak_3', fresh.indexOf('streak_3') >= 0, fresh.join(','));
+  chk('单日 120 分钟解锁 day_120', fresh.indexOf('day_120') >= 0, fresh.join(','));
+  chk('实时达成记的是此刻（不是补记）',
+    typeof probe.ach.unlocked.streak_3 === 'number' && probe.ach.unlocked.streak_3 > Date.now() - 60000,
+    String(probe.ach.unlocked.streak_3));
+  chk('连续 7 天没到就不解锁', !A.isOn(probe, 'streak_7'));
+  chk('单日八颗没到就不解锁', !A.isOn(probe, 'day_8'));
+
+  // 补记：同一份聚合数据走 backfill（旧存档迁移路径），时间从聚合里推
+  var fakeOld = fp.wirePetRef(JSON.parse(JSON.stringify(probe)));
+  fakeOld.ach = { unlocked: {} };
+  fakeOld.pets.forEach(function (p) { p.bondTotal = 300; });   // 亲密度到了，但没有「什么时候到的」记录
+  var addedAch = A.backfill(fakeOld);
+  chk('旧存档能补出已达成的成就', addedAch > 0 && A.isOn(fakeOld, 'streak_3'), '补记 ' + addedAch + ' 条');
+  chk('补记时间按天聚合推导', fakeOld.ach.unlocked.streak_3 === new Date(2026, 0, 7, 12).getTime(),
+    String(fakeOld.ach.unlocked.streak_3));
+  chk('推不出时间的补记记为 null（不编日期）', fakeOld.ach.unlocked.pet_grown === null,
+    String(fakeOld.ach.unlocked.pet_grown));
+  chk('补记不会把没达成的算进去', !A.isOn(fakeOld, 'pomo_200') && !A.isOn(fakeOld, 'day_8'),
+    String(fakeOld.totalPomodoros));
+
+  // ---- 年鉴：按月回看 ----
+  var curBook = Yb.month(SA, Yb.current());
+  chk('年鉴当月有数据', curBook.hasData === true, 'p=' + curBook.p + ' m=' + curBook.m);
+  chk('当月番茄数与按天聚合一致', curBook.p === fp.Daily.day(SA).p,
+    'book=' + curBook.p + ' daily=' + fp.Daily.day(SA).p);
+  var dimNow = new Date(curBook.year, curBook.month, 0).getDate();
+  chk('热力图按整月铺满', curBook.heat.length === dimNow && curBook.lead >= 0 && curBook.lead < 7,
+    'cells=' + curBook.heat.length + ' lead=' + curBook.lead);
+  chk('热力图把未来的日子标出来',
+    curBook.heat.filter(function (x) { return x.future; }).length === Math.max(0, dimNow - new Date().getDate()),
+    'future=' + curBook.heat.filter(function (x) { return x.future; }).length);
+  chk('当月有最好的一天', !!curBook.best && curBook.best.p > 0, JSON.stringify(curBook.best));
+  chk('建成记录按建造时间归月', curBook.built.length >= 1,
+    curBook.built.map(function (b) { return b.name; }).join('/'));
+  chk('成就按达成时间归月', curBook.unlocked.length >= 1,
+    curBook.unlocked.map(function (a) { return a.name; }).join('/'));
+  chk('当月带上宠物的状态', !!curBook.pet && curBook.pet.lv >= 1, JSON.stringify(curBook.pet));
+
+  // 把存档创建月提前，才翻得到「没有数据的月份」
+  var createdBak = SA.createdAt;
+  SA.createdAt = new Date(2026, 0, 15).getTime();
+  var prevK = Yb.shift(Yb.current(), -1);
+  var prevBook = Yb.month(SA, prevK);
+  chk('没有数据的月份优雅留白', prevBook.hasData === false && prevBook.p === 0,
+    prevK + ' p=' + prevBook.p + ' built=' + prevBook.built.length);
+  chk('最早只能翻到开始用的那个月', Yb.first(SA) === '2026-01', Yb.first(SA));
+  chk('翻页夹在起点与本月之间',
+    Yb.clamp(SA, '2020-01') === '2026-01' && Yb.clamp(SA, '2099-01') === Yb.current(),
+    Yb.clamp(SA, '2020-01') + '/' + Yb.clamp(SA, '2099-01'));
+
+  // 跨月：给上个月留一条宠物快照（唯一反推不出来的数据）
+  var fakeMonth = JSON.parse(JSON.stringify(SA));
+  fakeMonth.book = { months: {} };
+  fakeMonth.createdAt = new Date(2026, 0, 5).getTime();
+  var touched = Yb.touchMonths(fakeMonth);
+  chk('跨月时给上个月留一条宠物快照', touched === true && !!fakeMonth.book.months[prevK],
+    JSON.stringify(fakeMonth.book.months));
+  chk('同一个月不会重复写快照', Yb.touchMonths(fakeMonth) === false);
+
+  // ---- 我的页：成就徽章墙 / 年鉴入口 ----
+  fp.switchView('me');
+  await wait(100);
+  chk('我的页画出 16 个成就徽章', d.querySelectorAll('#achBody .ach').length === 16,
+    'n=' + d.querySelectorAll('#achBody .ach').length);
+  chk('成就按类别分组 6 组', d.querySelectorAll('#achBody .ach-group').length === 6,
+    'groups=' + d.querySelectorAll('#achBody .ach-group').length);
+  chk('已达成的徽章有高亮状态', d.querySelectorAll('#achBody .ach.on').length >= 4,
+    'on=' + d.querySelectorAll('#achBody .ach.on').length);
+  chk('未达成的徽章有细进度条', d.querySelectorAll('#achBody .ach-track i').length >= 1,
+    'bars=' + d.querySelectorAll('#achBody .ach-track i').length);
+  var sumNow = A.summary(SA);
+  chk('成就计数与达成数一致', d.querySelector('#achCount').textContent.trim() === sumNow.got + ' / ' + sumNow.total,
+    d.querySelector('#achCount').textContent + ' vs ' + sumNow.got + '/' + sumNow.total);
+  var cntRect = d.querySelector('#achCount').getBoundingClientRect();
+  chk('成就计数真的画出来了（不是 0 宽）', cntRect.width > 8 && cntRect.height > 6,
+    Math.round(cntRect.width) + 'x' + Math.round(cntRect.height));
+  var openBookBtn = d.querySelector('#bookPreview #openBook');
+  chk('我的页有年鉴入口', !!openBookBtn);
+
+  if (openBookBtn) { openBookBtn.click(); await wait(100); }
+  var sb = d.querySelector('#sheetBody');
+  chk('年鉴页打开并显示当月', !!sb.querySelector('.book-head') && sb.textContent.indexOf('年鉴') >= 0,
+    sb.textContent.replace(/\s+/g, ' ').slice(0, 24));
+  chk('年鉴页画出月历热力图', sb.querySelectorAll('.heat-grid i').length >= 28,
+    'cells=' + sb.querySelectorAll('.heat-grid i').length);
+  chk('年鉴页列出建成 / 成就', sb.querySelectorAll('.book-chips .tag').length >= 1,
+    'tags=' + sb.querySelectorAll('.book-chips .tag').length);
+  chk('年鉴页写明那时的它', sb.textContent.indexOf('那时的它') >= 0);
+  var prevBtn = sb.querySelector('[data-mstep="-1"]');
+  if (prevBtn && !prevBtn.disabled) { prevBtn.click(); await wait(100); }
+  chk('翻到没有数据的月份 → 留白页', !!d.querySelector('#sheetBody .book-empty'),
+    d.querySelector('#sheetBody').textContent.replace(/\s+/g, ' ').slice(0, 30));
+  chk('留白页也标出可翻的月份', !!d.querySelector('#sheetBody .book-head'));
+  fp.closeSheet();
+  SA.createdAt = createdBak;
+
+  // 轻量反馈：顶部浮条，不弹窗
+  fp.achPop([{ emoji: '🍅', name: '测试浮条' }]);
+  await wait(80);
+  var popEl = d.querySelector('#achPop');
+  chk('成就反馈是轻量浮条不是弹窗', !!popEl && popEl.classList.contains('on')
+    && popEl.textContent.indexOf('成就达成') >= 0 && !d.querySelector('#mask').classList.contains('on'),
+    popEl ? popEl.textContent.replace(/\s+/g, ' ') : 'no node');
+
+  // 成就 / 年鉴的导入校验
+  var badAch = JSON.parse(snap);
+  badAch.ach = { unlocked: { first_focus: 'oops', not_a_real_one: 1 } };
+  var baRes = fp.validateBackup(JSON.stringify(badAch));
+  chk('成就脏数据被清洗成补记', baRes.ok === true && baRes.data.ach.unlocked.first_focus === null
+    && !('not_a_real_one' in baRes.data.ach.unlocked) && baRes.warns.length >= 1,
+    JSON.stringify(baRes.data && baRes.data.ach) + ' warns=' + JSON.stringify(baRes.warns));
+  var badBook = JSON.parse(snap);
+  badBook.book = { months: { x: { s: 1 }, '2026-02': { s: 9, lv: 0, bond: -5, name: 1 } } };
+  var bbRes = fp.validateBackup(JSON.stringify(badBook));
+  chk('年鉴脏数据被清洗', bbRes.ok === true && Object.keys(bbRes.data.book.months).join() === '2026-02'
+    && bbRes.data.book.months['2026-02'].bond === 0 && bbRes.data.book.months['2026-02'].lv === 1
+    && bbRes.data.book.months['2026-02'].name === '' && bbRes.warns.length >= 1,
+    JSON.stringify(bbRes.data && bbRes.data.book) + ' warns=' + JSON.stringify(bbRes.warns));
 
   // ---- 持久化 ----
   await wait(260);
@@ -121,6 +1080,16 @@ async function runTests() {
   var parsed = null;
   try { parsed = raw ? JSON.parse(raw) : null; } catch (e) {}
   chk('localStorage 已落盘', !!parsed && parsed.points === fp.S.points, 'bytes=' + (raw ? raw.length : 0) + ' points=' + (parsed && parsed.points));
+  chk('小屋状态一起落盘', !!parsed && !!parsed.hut && parsed.hut.built.length === 12 && parsed.v === 8
+    && parsed.hut.zones.join() === 'main,bay,yard', parsed && JSON.stringify(parsed.hut));
+  chk('宠物与装饰一起落盘（pet 不重复写）', !!parsed && Array.isArray(parsed.pets) && parsed.pets.length === fp.PET_MAX
+    && typeof parsed.activePet === 'number' && !('pet' in parsed)
+    && !!parsed.deco && Array.isArray(parsed.deco.owned) && parsed.settings.weather === 'auto',
+    parsed && ('pets=' + (parsed.pets || []).length + ' active=' + parsed.activePet + ' hasPet=' + ('pet' in parsed)
+      + ' deco=' + JSON.stringify(parsed.deco)));
+  chk('成就与年鉴一起落盘', !!parsed && !!parsed.ach && !!parsed.book
+    && typeof parsed.ach.unlocked.first_focus === 'number' && !!parsed.hut.builtAt.lamp,
+    parsed && JSON.stringify(parsed.ach));
 
   // ---- 视图 ----
   var allOk = true;
@@ -133,7 +1102,1270 @@ async function runTests() {
   chk('宠物 SVG 已渲染', !!d.querySelector('#petBox svg'));
   chk('无 JS 报错', errs.length === 0, 'errs=' + JSON.stringify(errs));
 
-  flush();
+  await testFocusRound();
+  await testNativeBridge();
+  await testNotificationActions();
+  await testStorageSafety();
+  await testMigration();
+  await testRhythm();
+  await testI18nA11y(f.contentWindow, f.contentDocument, f.contentWindow.__fp,
+    f.contentWindow.__fp.S, f);
+
+  finish();
+}
+
+/* 专注页的一轮完整流程：时长步进 / 沉浸模式 / 信息补齐 / 回顾卡 */
+async function testFocusRound() {
+  var w = f.contentWindow, d = f.contentDocument, fp = w.__fp;
+  var S = fp.S;
+  fp.closeSheet();
+  fp.switchView('focus');
+  S.timer.running = false; S.timer.endAt = null;
+  S.settings.autoNext = false;
+  await wait(80);
+
+  // ---- 1) 时长可调：步进式，三个模式都能在专注页直接调 ----
+  var chip = function (m) { return d.querySelector('#modeChips [data-mode="' + m + '"]'); };
+  chip('focus').click(); await wait(40);
+  fp.applyDur('focus', 25); fp.renderTimer(); await wait(40);
+  chk('步进器显示当前模式的时长', d.querySelector('#durNum').textContent === '25',
+    d.querySelector('#durNum').textContent);
+  d.querySelector('#durPlus').click(); await wait(40);
+  chk('点 + 专注时长 +5 分钟', S.settings.focus === 30, 'focus=' + S.settings.focus);
+  chk('还没开始的一轮跟着变长', S.timer.total === 30 * 60 && S.timer.remain === 30 * 60,
+    'total=' + S.timer.total + ' remain=' + S.timer.remain);
+  for (var i = 0; i < 30; i++) d.querySelector('#durPlus').click();
+  chk('专注时长封顶 90 分钟', S.settings.focus <= 90, 'focus=' + S.settings.focus);
+  for (var j = 0; j < 40; j++) d.querySelector('#durMinus').click();
+  chk('专注时长保底 15 分钟', S.settings.focus >= 15, 'focus=' + S.settings.focus);
+  chk('步进器写明区间', d.querySelector('#durHint').textContent.indexOf('15–90') >= 0,
+    d.querySelector('#durHint').textContent);
+
+  chip('short').click(); await wait(40);
+  chk('切到短休后步进器跟随', d.querySelector('#durNum').textContent === String(S.settings.short),
+    d.querySelector('#durNum').textContent);
+  var s0 = S.settings.short;
+  d.querySelector('#durPlus').click(); await wait(40);
+  chk('短休也能在专注页调（+1 分钟）', S.settings.short === Math.min(15, s0 + 1),
+    s0 + '→' + S.settings.short);
+  chip('long').click(); await wait(40);
+  for (var k = 0; k < 20; k++) d.querySelector('#durPlus').click();
+  chk('长休封顶 30 分钟', S.settings.long <= 30, 'long=' + S.settings.long);
+  chk('三个模式的区间互不相同且合理', fp.DUR_RULES.focus.min === 15 && fp.DUR_RULES.focus.max === 90
+    && fp.DUR_RULES.short.min === 3 && fp.DUR_RULES.short.max === 15
+    && fp.DUR_RULES.long.min === 10 && fp.DUR_RULES.long.max === 30,
+    JSON.stringify(fp.DUR_RULES));
+  await wait(220);
+  var stored = JSON.parse(w.localStorage.getItem('focuspet.state.v1'));
+  chk('时长选择记进存档（下次打开还在）',
+    stored.settings.focus === S.settings.focus && stored.settings.long === S.settings.long,
+    'focus=' + stored.settings.focus + ' long=' + stored.settings.long);
+
+  // ---- 2) 改动不影响正在进行的计时 ----
+  chip('focus').click(); await wait(40);
+  fp.applyDur('focus', 25);
+  S.timer.total = 25 * 60; S.timer.remain = 25 * 60;
+  fp.startTimer(); await wait(60);
+  var endAt0 = S.timer.endAt, total0 = S.timer.total;
+  d.querySelector('#durPlus').click(); await wait(40);
+  chk('计时中改时长不动本轮的时间',
+    S.timer.endAt === endAt0 && S.timer.total === total0 && S.timer.remain > 24 * 60,
+    'endAt=' + (S.timer.endAt === endAt0) + ' total=' + S.timer.total + ' remain=' + S.timer.remain);
+  chk('改的是下一轮的设置', S.settings.focus === 30, 'focus=' + S.settings.focus);
+  chk('步进器提示本轮与下一轮不同', d.querySelector('#durHint').classList.contains('lock'),
+    d.querySelector('#durHint').textContent);
+
+  // ---- 3) 沉浸模式 ----
+  chk('全新一轮专注自动进入沉浸模式', w.document.body.classList.contains('is-immersive'));
+  var css = function (sel) { return w.getComputedStyle(d.querySelector(sel)).display; };
+  chk('沉浸时底部导航被隐藏', css('#tabbar') === 'none', css('#tabbar'));
+  chk('沉浸时顶栏被隐藏', css('.topbar') === 'none', css('.topbar'));
+  chk('沉浸时圆环与剩余时间还在', css('.dial-wrap') !== 'none' && css('#timeText') !== 'none');
+  chk('沉浸时只剩当前任务一行', css('.imm-task') !== 'none'
+    && d.querySelector('#immTask').textContent.length > 0,
+    d.querySelector('#immTask').textContent);
+  chk('沉浸时模式芯片/统计/目标等多余元素被收起',
+    css('#modeChips') === 'none' && css('.today-strip') === 'none' && css('.focus-meta') === 'none'
+    && css('.dur-step') === 'none' && css('#taskPick') === 'none');
+  var exitRect = d.querySelector('#btnImmExit').getBoundingClientRect();
+  chk('退出沉浸按钮明显且触控 ≥48dp', exitRect.width >= 48 && exitRect.height >= 48
+    && d.querySelector('#btnImmExit').textContent.indexOf('退出沉浸') >= 0,
+    Math.round(exitRect.width) + 'x' + Math.round(exitRect.height));
+  d.querySelector('#btnImmExit').click(); await wait(60);
+  chk('点退出回到完整界面', !w.document.body.classList.contains('is-immersive') && css('#tabbar') !== 'none',
+    'immersive=' + w.document.body.classList.contains('is-immersive') + ' tabbar=' + css('#tabbar'));
+
+  fp.pauseTimer(); await wait(40);
+  fp.startTimer(); await wait(60);
+  chk('暂停后继续不会反复把人塞回沉浸模式', !w.document.body.classList.contains('is-immersive'));
+  fp.pauseTimer();
+  fp.setImmersive(true); await wait(40);
+  chk('沉浸状态可以手动开回来', w.document.body.classList.contains('is-immersive'));
+  fp.setImmersive(false);
+  // 关掉自动沉浸后不再自动进入
+  S.settings.immersive = false;
+  fp.resetTimer();
+  fp.startTimer(); await wait(60);
+  chk('关掉「自动进入沉浸」后保持完整界面', !w.document.body.classList.contains('is-immersive'));
+  fp.pauseTimer();
+  S.settings.immersive = true;
+
+  // ---- 4) 专注页信息补齐 ----
+  fp.resetTimer();
+  chip('focus').click(); await wait(40);
+  var tk = S.tasks.filter(function (t) { return t && !t.completed; })[0] || fp.addTask('信息测试任务');
+  S.timer.taskId = tk.id;
+  fp.renderTimer(); await wait(40);
+  chk('显示当前绑定的任务', d.querySelector('#pickTitle').textContent === tk.title
+    && d.querySelector('#immTask').textContent === tk.title,
+    d.querySelector('#pickTitle').textContent);
+  var doneToday = S.logs.filter(function (l) {
+    return l.day === fp.Daily.series(S, 1)[0].key && l.type === 'focus';
+  }).length;
+  chk('显示今日已完成 N / 目标 M',
+    d.querySelector('#fmToday').textContent === doneToday + ' / ' + S.settings.dailyGoal + ' 个',
+    d.querySelector('#fmToday').textContent + ' vs ' + doneToday + '/' + S.settings.dailyGoal);
+  var every = Math.max(2, S.settings.longEvery);
+  S.timer.mode = 'focus'; S.timer.round = every;
+  fp.renderFocusMeta();
+  chk('这一轮（第 longEvery 轮）之后是长休', d.querySelector('#fmNext').textContent.indexOf('长休') === 0,
+    d.querySelector('#fmNext').textContent);
+  S.timer.round = every - 1;
+  fp.renderFocusMeta();
+  chk('循环里普通轮次之后是短休', d.querySelector('#fmNext').textContent.indexOf('短休') === 0,
+    d.querySelector('#fmNext').textContent);
+  S.timer.mode = 'short';
+  fp.renderFocusMeta();
+  chk('休息中显示的下一段是专注', d.querySelector('#fmNext').textContent.indexOf('专注') === 0,
+    d.querySelector('#fmNext').textContent);
+  S.timer.mode = 'focus'; S.timer.round = 1;
+  fp.renderTimer();
+
+  // ---- 5) 一轮结束的回顾 ----
+  fp.closeSheet();
+  S.timer.mode = 'focus'; S.timer.total = 25 * 60; S.timer.remain = 25 * 60;
+  S.timer.taskId = tk.id; S.timer.round = 1;
+  S.timer.running = true; S.timer.endAt = Date.now() - 1000;
+  var ptsBefore = S.points, matBefore = S.hut.mat;
+  fp.completeSession(); await wait(100);
+  var sb = d.querySelector('#sheetBody');
+  var rvTxt = sb.textContent.replace(/\s+/g, ' ');
+  chk('结算后弹出回顾卡', d.querySelector('#mask').classList.contains('on') && !!sb.querySelector('.rv-grid'));
+  chk('回顾卡写清本轮时长', rvTxt.indexOf('25 分钟') >= 0, rvTxt.slice(0, 60));
+  chk('回顾卡写清绑定的任务', rvTxt.indexOf(tk.title) >= 0, rvTxt.slice(0, 80));
+  chk('回顾卡写清今天第几个番茄', /第 \d+ 个/.test(rvTxt), rvTxt.slice(0, 80));
+  chk('回顾卡写清连续天数', rvTxt.indexOf('连续天数') >= 0);
+  chk('回顾卡给出积分与木料', S.points > ptsBefore && S.hut.mat > matBefore
+    && /\+?\d+ 积分/.test(rvTxt) && rvTxt.indexOf('木料') >= 0,
+    'pts+' + (S.points - ptsBefore) + ' mat+' + (S.hut.mat - matBefore));
+  chk('回顾卡有三个去向', !!sb.querySelector('#rwAgain') && !!sb.querySelector('#rwBreak')
+    && !!sb.querySelector('#rwHut'));
+  chk('结算时退出沉浸（回顾卡不被藏住）', !w.document.body.classList.contains('is-immersive'));
+
+  sb.querySelector('#rwAgain').click(); await wait(120);
+  chk('「再来一轮」直接开始下一段专注',
+    S.timer.running === true && S.timer.mode === 'focus' && !d.querySelector('#mask').classList.contains('on'),
+    'running=' + S.timer.running + ' mode=' + S.timer.mode);
+  fp.pauseTimer();
+
+  // 去休息
+  S.timer.mode = 'focus'; S.timer.total = 25 * 60; S.timer.remain = 25 * 60; S.timer.round = 2;
+  S.timer.running = true; S.timer.endAt = Date.now() - 1000;
+  fp.completeSession(); await wait(100);
+  var breakMode = S.timer.mode;
+  d.querySelector('#sheetBody #rwBreak').click(); await wait(120);
+  chk('「去休息」直接开始休息', S.timer.running === true && S.timer.mode === breakMode
+    && (breakMode === 'short' || breakMode === 'long'),
+    'running=' + S.timer.running + ' mode=' + S.timer.mode);
+  fp.pauseTimer();
+
+  // 回小屋
+  S.timer.mode = 'focus'; S.timer.total = 25 * 60; S.timer.remain = 25 * 60; S.timer.round = 3;
+  S.timer.running = true; S.timer.endAt = Date.now() - 1000;
+  fp.completeSession(); await wait(100);
+  d.querySelector('#sheetBody #rwHut').click(); await wait(120);
+  chk('「回小屋」回到宠物页', d.querySelector('#view-pet').classList.contains('active')
+    && !d.querySelector('#mask').classList.contains('on'));
+
+  // ---- 6) 320 宽：不溢出、触控区 ≥48dp ----
+  fp.switchView('focus');
+  fp.resetTimer();
+  f.style.width = '320px';
+  await wait(140);
+  chk('320 宽专注页不横向溢出', d.documentElement.scrollWidth <= 320,
+    'scrollWidth=' + d.documentElement.scrollWidth + ' clientWidth=' + d.documentElement.clientWidth);
+  var plusRect = d.querySelector('#durPlus').getBoundingClientRect();
+  var minusRect = d.querySelector('#durMinus').getBoundingClientRect();
+  chk('步进按钮触控区 ≥48dp', plusRect.width >= 48 && plusRect.height >= 48
+    && minusRect.width >= 48 && minusRect.height >= 48,
+    Math.round(plusRect.width) + 'x' + Math.round(plusRect.height));
+  var mainRect = d.querySelector('#btnMain').getBoundingClientRect();
+  chk('主按钮触控区 ≥48dp 且没被挤出屏幕', mainRect.height >= 48
+    && mainRect.left >= 0 && mainRect.right <= 320,
+    Math.round(mainRect.left) + '~' + Math.round(mainRect.right) + ' h=' + Math.round(mainRect.height));
+  fp.setImmersive(true); await wait(120);
+  chk('320 宽沉浸模式也不溢出', d.documentElement.scrollWidth <= 320,
+    'scrollWidth=' + d.documentElement.scrollWidth);
+  var exitRect2 = d.querySelector('#btnImmExit').getBoundingClientRect();
+  chk('320 宽下退出沉浸按钮仍可见且 ≥48dp',
+    exitRect2.width >= 48 && exitRect2.height >= 48 && exitRect2.right <= 320,
+    Math.round(exitRect2.width) + 'x' + Math.round(exitRect2.height) + ' right=' + Math.round(exitRect2.right));
+  fp.setImmersive(false);
+  f.style.width = '390px';
+  fp.applyDur('focus', 25);
+  await wait(80);
+}
+
+/* 假原生桥：验证「把计时交给系统托管」的真实参数与精确闹钟权限引导 */
+async function testNativeBridge() {
+  var w = f.contentWindow, d = f.contentDocument;
+  var calls = [], allowed = false;
+  var nativeState = '{"running":false,"paused":false,"ended":false,"endAt":0,"remainMs":0,"mode":"focus","updatedAt":0}';
+  w.AndroidTimer = {
+    scheduleAlarm: function (t, title, body, mode) { calls.push({ fn: 'scheduleAlarm', t: t, mode: mode, title: title }); },
+    cancelAlarm: function () { calls.push({ fn: 'cancelAlarm' }); },
+    exactAlarmAllowed: function () { return allowed; },
+    openExactAlarmSettings: function () { calls.push({ fn: 'openExactAlarmSettings' }); },
+    getTimerState: function () { return nativeState; },
+    setImmersiveFlag: function (on) { calls.push({ fn: 'setImmersiveFlag', on: on }); },
+    notify: function () { }, vibrate: function () { }, awake: function () { },
+    toast: function () { }, shareText: function () { }, platform: function () { return 'android'; }
+  };
+  var fp2 = w.__fp, S = fp2.S;
+  var has = function (name) { return calls.some(function (c) { return c.fn === name; }); };
+
+  chk('注入桥后识别为安卓环境', fp2.Native.ok === true);
+
+  // 干净起点
+  fp2.closeSheet();
+  w.localStorage.removeItem('focuspet.exactAlarmTip.v1');
+  S.timer.running = false; S.timer.endAt = null; S.timer.mode = 'focus'; S.timer.remain = fp2.DUR('focus');
+  calls.length = 0;
+
+  var t0 = Date.now();
+  fp2.startTimer();
+  await wait(80);
+  var sch = calls.filter(function (c) { return c.fn === 'scheduleAlarm'; })[0];
+  var expect = fp2.DUR('focus') * 1000;
+  chk('开始计时把结束时间交给系统', !!sch && Math.abs((sch.t - t0) - expect) < 2500,
+    sch ? '触发在 ' + Math.round(sch.t - t0) + 'ms 后（期望≈' + expect + 'ms）' : '没有调用 scheduleAlarm');
+  chk('闹钟带上模式（前台服务据此显示专注/休息）', !!sch && sch.mode === 'focus', sch && sch.mode);
+
+  var sheet = d.querySelector('#sheetBody');
+  chk('缺精确闹钟权限时弹一次性说明', sheet.textContent.indexOf('精确闹钟权限') >= 0,
+    sheet.textContent.replace(/\s+/g, ' ').slice(0, 32));
+  var goBtn = sheet.querySelector('#goExact');
+  if (goBtn) { goBtn.click(); await wait(60); }
+  chk('说明弹层能直达系统设置', has('openExactAlarmSettings'));
+  chk('点完「去开启」收起弹层', d.querySelector('#mask').classList.contains('on') === false);
+
+  fp2.pauseTimer();
+  chk('暂停时撤销系统闹钟', has('cancelAlarm'));
+  calls.length = 0;
+  fp2.startTimer();
+  await wait(80);
+  chk('同一次安装不再重复提示', d.querySelector('#mask').classList.contains('on') === false &&
+    w.localStorage.getItem('focuspet.exactAlarmTip.v1') === '1');
+
+  w.localStorage.removeItem('focuspet.exactAlarmTip.v1');
+  allowed = true;
+  fp2.resetTimer(); fp2.closeSheet();
+  fp2.startTimer();
+  await wait(80);
+  chk('已有精确闹钟权限时不打扰', d.querySelector('#mask').classList.contains('on') === false);
+
+  // 回前台 / 冷启动：按存档重排
+  calls.length = 0;
+  S.timer.running = true; S.timer.endAt = Date.now() + 90000;
+  var t1 = Date.now();
+  fp2.resyncTimer();
+  var re = calls.filter(function (c) { return c.fn === 'scheduleAlarm'; })[0];
+  chk('回前台按存档重排闹钟', !!re && (re.t - t1) > 80000 && (re.t - t1) < 93000,
+    re ? '触发在 ' + Math.round(re.t - t1) + 'ms 后（期望≈90000ms）' : '没有重排');
+  calls.length = 0;
+  S.timer.running = false; S.timer.endAt = null;
+  fp2.resyncTimer();
+  chk('没有计时时清掉原生残留', calls.length === 1 && calls[0].fn === 'cancelAlarm', JSON.stringify(calls));
+
+  fp2.resetTimer();
+  try { delete w.AndroidTimer; } catch (e) { w.AndroidTimer = undefined; }
+}
+
+/* 通知栏的「暂停 / 继续 / 结束本轮」：原生改状态，网页要跟上（且不能被旧状态顶掉） */
+async function testNotificationActions() {
+  var w = f.contentWindow, fp = w.__fp;
+  var calls = [];
+  var nativeState = '{"running":false,"paused":false,"ended":false,"endAt":0,"remainMs":0,"mode":"focus","updatedAt":0}';
+  w.AndroidTimer = {
+    scheduleAlarm: function () { calls.push('schedule'); },
+    cancelAlarm: function () { calls.push('cancel'); },
+    exactAlarmAllowed: function () { return true; },
+    openExactAlarmSettings: function () { },
+    getTimerState: function () { return nativeState; },
+    setImmersiveFlag: function () { },
+    notify: function () { }, vibrate: function () { }, awake: function () { },
+    toast: function () { }, shareText: function () { }, platform: function () { return 'android'; }
+  };
+  var S = fp.S;
+  fp.closeSheet();
+  fp.switchView('focus');
+  S.timer.mode = 'focus'; S.timer.total = 25 * 60; S.timer.remain = 25 * 60;
+  S.timer.running = true; S.timer.endAt = Date.now() + 25 * 60 * 1000;
+  fp.renderTimer();
+  var pts0 = S.points;
+
+  chk('网页能读到原生状态 JSON', fp.Native.getState() !== null
+    && fp.Native.getState().running === false);
+
+  var okPause = w.__fpNativeState(JSON.stringify({
+    running: true, paused: true, ended: false, endAt: 0, remainMs: 600000,
+    mode: 'focus', updatedAt: Date.now() + 500
+  }));
+  chk('通知栏暂停 → 网页同步为暂停（剩余时间对齐）',
+    okPause === true && S.timer.running === false && S.timer.remain === 600,
+    'running=' + S.timer.running + ' remain=' + S.timer.remain);
+
+  var endAt2 = Date.now() + 600000;
+  var okResume = w.__fpNativeState({
+    running: true, paused: false, ended: false, endAt: endAt2, remainMs: 0,
+    mode: 'focus', updatedAt: Date.now() + 800
+  });
+  chk('通知栏继续 → 网页恢复计时并对齐结束时间',
+    okResume === true && S.timer.running === true && Math.abs(S.timer.endAt - endAt2) < 5,
+    'running=' + S.timer.running + ' skew=' + Math.abs(S.timer.endAt - endAt2));
+
+  var okStale = w.__fpNativeState({ running: false, paused: false, ended: true, updatedAt: 1 });
+  chk('比本地更旧的原生状态被丢掉', okStale === false && S.timer.running === true,
+    'ok=' + okStale + ' running=' + S.timer.running);
+
+  var okEnd = w.__fpNativeState({ running: false, paused: false, ended: true, updatedAt: Date.now() + 2000 });
+  chk('通知栏结束本轮 → 网页归零且不计分',
+    okEnd === true && S.timer.running === false && S.points === pts0 && S.timer.remain === S.timer.total,
+    'ok=' + okEnd + ' running=' + S.timer.running + ' pts=' + (S.points - pts0) + ' remain=' + S.timer.remain);
+
+  // 到点结束（原生 clear）不能带 ended，否则网页会漏记番茄
+  S.timer.running = true; S.timer.endAt = Date.now() + 1000;
+  var okClear = w.__fpNativeState({ running: false, paused: false, ended: false, endAt: 0, updatedAt: Date.now() + 3000 });
+  chk('到点结束（原生无 ended 标记）不改动网页计时', okClear === false && S.timer.running === true,
+    'ok=' + okClear + ' running=' + S.timer.running);
+
+  // 网页侧暂停时不主动 cancel 原生暂停通知
+  S.timer.running = true; S.timer.endAt = Date.now() + 300000;
+  calls.length = 0;
+  fp.pauseTimer({ fromNative: true });
+  chk('从通知栏来的暂停不再 cancel 原生状态（否则暂停通知会被撤掉）',
+    calls.indexOf('cancel') < 0, calls.join(','));
+  calls.length = 0;
+  S.timer.running = true; S.timer.endAt = Date.now() + 300000;
+  fp.pauseTimer();
+  chk('网页自己暂停仍然撤销原生闹钟', calls.indexOf('cancel') >= 0, calls.join(','));
+
+  fp.resetTimer();
+  try { delete w.AndroidTimer; } catch (e) { w.AndroidTimer = undefined; }
+}
+
+/* 重载 iframe 并等页面重新跑完 boot */
+function reloadFrame() {
+  return new Promise(function (r) {
+    var done = false;
+    f.addEventListener('load', function () {
+      if (done) return;
+      done = true;
+      setTimeout(r, 1000);
+    }, { once: true });
+    f.contentWindow.location.reload();
+  });
+}
+
+/* 存档坏了：原文要另存、界面要提示，不能静默清空 */
+async function testStorageSafety() {
+  var w = f.contentWindow, d = f.contentDocument;
+  w.localStorage.setItem('focuspet.state.v1', '{坏掉的 JSON');
+  w.localStorage.removeItem('focuspet.corrupt.v1');
+  await reloadFrame();
+  var w2 = f.contentWindow;
+  chk('坏存档原文另存到 corrupt key', !!w2.localStorage.getItem('focuspet.corrupt.v1'));
+  w2.__fp.switchView('me');
+  var wn = f.contentDocument.querySelector('#storageWarn');
+  chk('坏存档在「我的」页有提示', !!wn && wn.hidden === false && wn.textContent.indexOf('损坏') >= 0,
+    wn ? wn.textContent.slice(0, 36) : 'no node');
+}
+
+/* v1 / v2 老存档：逐级迁移到 v3，原有进度不动，小屋自动补一间空屋 */
+async function testMigration() {
+  var w = f.contentWindow;
+  var now = Date.now();
+  var legacy = {
+    v: 1, points: 33, totalEarned: 33, totalFocusMin: 55, totalPomodoros: 2,
+    settings: { focus: 25, short: 5, long: 15, longEvery: 4, autoNext: false, sound: true, vibrate: true, dailyGoal: 8 },
+    timer: { mode: 'focus', running: false, endAt: null, remain: 1500, taskId: null, round: 1 },
+    pet: {
+      over: 1, type: 'cat', variant: 0, name: '团子', hunger: 50, mood: 50, energy: 50, clean: 50,
+      bondTotal: 10, fed: 1, lastTick: now, born: now, equipped: { neck: null, head: null, eyes: null }
+    },
+    tasks: [{ id: 't1', title: '旧任务', tag: '', est: 2, done: 1, completed: true, created: now - 86400000, completedAt: now - 3600000 }],
+    logs: [
+      { id: 'l1', ts: now - 3600000, day: 'x', type: 'focus', minutes: 25, points: 10 },
+      { id: 'l2', ts: now - 86400000, day: 'y', type: 'focus', minutes: 30, points: 10 }
+    ],
+    ledger: [
+      { id: 'k1', ts: now - 3600000, delta: 10, reason: 'x', bal: 10 },
+      { id: 'k2', ts: now - 60000, delta: -8, reason: 'y', bal: 2 }
+    ],
+    inventory: { apple: 1 }, streak: { lastCheck: null, count: 0, best: 0 }
+  };
+  w.localStorage.setItem('focuspet.state.v1', JSON.stringify(legacy));
+  w.localStorage.removeItem('focuspet.snapshots.v1');
+  await reloadFrame();
+
+  var w2 = f.contentWindow, S3 = w2.__fp.S;
+  chk('v1 存档迁移到 v8', S3.v === 8, 'v=' + S3.v);
+  chk('迁移保留历史进度', S3.points === 33 && S3.logs.length === 2, 'points=' + S3.points + ' logs=' + S3.logs.length);
+  var keys = Object.keys(S3.daily || {});
+  chk('迁移生成按天聚合', keys.length === 2, 'days=' + keys.length + ' ' + JSON.stringify(S3.daily));
+  var tk = w2.__fp.Daily.series(S3, 1)[0].key;
+  var td = S3.daily && S3.daily[tk];
+  chk('迁移后今天的聚合正确', !!td && td.p === 1 && td.m === 25 && td.t === 1 && td.pi === 10 && td.po === 8,
+    JSON.stringify(td));
+  chk('v1 迁移出空屋（0 木料 / 无物件 / 只有主屋）', !!S3.hut && S3.hut.mat === 0 && S3.hut.matTotal === 0
+    && Array.isArray(S3.hut.built) && S3.hut.built.length === 0
+    && S3.hut.zones.join() === 'main', JSON.stringify(S3.hut));
+  chk('v1 迁移补上小屋动态开关', S3.settings.livePet === true, JSON.stringify(S3.settings));
+  chk('v1 迁移补出成就与年鉴字段', !!S3.ach && !!S3.book && !!S3.hut.builtAt,
+    JSON.stringify(S3.ach));
+  chk('v1 迁移把老宠物搬进 pets[0] 并补上装饰与天气',
+    Array.isArray(S3.pets) && S3.pets.length === 1 && S3.pets[0].name === '团子'
+    && S3.pets[0].hunger === 50 && S3.activePet === 0 && Object.keys(S3).indexOf('pet') < 0
+    && S3.deco.wall === 'warm' && S3.deco.floor === 'wood' && S3.deco.win === 'plain'
+    && S3.deco.owned.length === 3 && S3.settings.weather === 'auto',
+    'pets=' + JSON.stringify(S3.pets) + ' deco=' + JSON.stringify(S3.deco));
+  chk('v1 迁移补出已达成的成就（带推导时间）',
+    w2.__fp.Achievements.isOn(S3, 'first_focus') && typeof S3.ach.unlocked.first_focus === 'number',
+    JSON.stringify(S3.ach.unlocked));
+  chk('v1 迁移把老任务补成 v6 字段',
+    S3.tasks.length === 1 && S3.tasks[0].prio === 'mid' && S3.tasks[0].due === null
+    && Array.isArray(S3.tasks[0].steps) && S3.tasks[0].steps.length === 0
+    && S3.tasks[0].archived === false && S3.tasks[0].done === 1 && S3.tasks[0].completed === true
+    && S3.tasks[0].completedAt === now - 3600000,
+    JSON.stringify(S3.tasks[0]));
+  chk('v1 迁移不会凭空解锁高门槛成就', !w2.__fp.Achievements.isOn(S3, 'pomo_10')
+    && !w2.__fp.Achievements.isOn(S3, 'hut_5'), JSON.stringify(S3.ach.unlocked));
+  chk('v1 迁移补出预约与温和提醒（不凭空排闹钟、不凭空关掉提醒）',
+    S3.schedule === null && !!S3.nudge && S3.nudge.lastDay === null && S3.settings.nudge === true,
+    'schedule=' + JSON.stringify(S3.schedule) + ' nudge=' + JSON.stringify(S3.nudge) + ' flag=' + S3.settings.nudge);
+  w2.__fp.switchView('me');
+  chk('迁移后统计区块可渲染', !!(f.contentDocument.querySelector('#statsBody .chart .col')));
+  w2.__fp.switchView('pet');
+  chk('迁移后小屋场景可渲染', !!f.contentDocument.querySelector('#hutScene svg .hut-window'));
+
+  /* v2（有 daily、没有 hut）→ v6 */
+  var v2 = JSON.parse(JSON.stringify(legacy));
+  v2.v = 2;
+  v2.daily = { '2024-01-01': { p: 1, m: 25, t: 0, pi: 10, po: 0 } };
+  delete v2.hut;
+  w2.localStorage.setItem('focuspet.state.v1', JSON.stringify(v2));
+  await reloadFrame();
+  var w3 = f.contentWindow, S4 = w3.__fp.S;
+  chk('v2 存档迁移到 v8', S4.v === 8, 'v=' + S4.v);
+  chk('v2 迁移不丢进度', S4.points === 33 && S4.pet.name === '团子' && S4.daily['2024-01-01'].p === 1,
+    'points=' + S4.points + ' pet=' + S4.pet.name + ' daily=' + Object.keys(S4.daily).length);
+  chk('v2 迁移补出空屋', S4.hut.mat === 0 && S4.hut.built.length === 0 && S4.hut.zones.join() === 'main',
+    JSON.stringify(S4.hut));
+  chk('v2 迁移后可直接建造面板', f.contentDocument.querySelectorAll('#hutBuild .hut-row').length === 12,
+    'rows=' + f.contentDocument.querySelectorAll('#hutBuild .hut-row').length);
+
+  /* v3（有一间小屋、没有分区与动态开关）→ v6：已建的三件和小屋木料必须原样保留 */
+  var v3 = JSON.parse(JSON.stringify(legacy));
+  v3.v = 3;
+  v3.daily = { '2024-01-01': { p: 1, m: 25, t: 0, pi: 10, po: 0 } };
+  v3.hut = { mat: 20, matTotal: 26, built: ['lamp', 'rug', 'plant'] };
+  w3.localStorage.setItem('focuspet.state.v1', JSON.stringify(v3));
+  await reloadFrame();
+  var w4 = f.contentWindow, S5 = w4.__fp.S;
+  chk('v3 存档迁移到 v8', S5.v === 8, 'v=' + S5.v);
+  chk('v3 迁移保留已建的三件与木料',
+    S5.hut.built.join() === 'lamp,rug,plant' && S5.hut.mat === 20 && S5.hut.matTotal === 26,
+    JSON.stringify(S5.hut));
+  chk('v3 迁移补上分区（还没扩建只有主屋）', S5.hut.zones.join() === 'main', JSON.stringify(S5.hut.zones));
+  chk('v3 迁移补上小屋动态开关', S5.settings.livePet === true, JSON.stringify(S5.settings));
+  chk('v3 迁移把已建物件补成「补记」成就',
+    w4.__fp.Achievements.isOn(S5, 'first_build') && S5.ach.unlocked.first_build === null,
+    JSON.stringify(S5.ach.unlocked));
+  chk('v3 迁移保留空建造时间（不编造日期）', Object.keys(S5.hut.builtAt).length === 0,
+    JSON.stringify(S5.hut.builtAt));
+  chk('v3 迁移不丢积分与宠物', S5.points === 33 && S5.pet.name === '团子',
+    'points=' + S5.points + ' pet=' + S5.pet.name);
+  chk('v3 迁移后已建物件仍在场景里',
+    f.contentDocument.querySelectorAll('#hutScene [data-item]').length === 3,
+    'nodes=' + f.contentDocument.querySelectorAll('#hutScene [data-item]').length);
+
+  /* v5（任务只有标题/标签/预计/完成）→ v6：老任务补新字段，能正常显示与排序 */
+  var v5 = JSON.parse(JSON.stringify(legacy));
+  v5.v = 5;
+  v5.daily = { '2024-01-01': { p: 1, m: 25, t: 0, pi: 10, po: 0 } };
+  v5.hut = { mat: 20, matTotal: 26, built: ['lamp'], builtAt: {}, zones: ['main'] };
+  v5.ach = { unlocked: {} };
+  v5.book = { months: {} };
+  v5.tasks = [
+    { id: 'o1', title: '老的未完成任务', tag: '工作', est: 3, done: 2, completed: false, created: now - 7200000, completedAt: null },
+    { id: 'o2', title: '老的已完成任务', tag: '', est: 2, done: 2, completed: true, created: now - 86400000, completedAt: now - 3600000 }
+  ];
+  w4.localStorage.setItem('focuspet.state.v1', JSON.stringify(v5));
+  await reloadFrame();
+  var w5 = f.contentWindow, S6 = w5.__fp.S;
+  chk('v5 存档迁移到 v8', S6.v === 8, 'v=' + S6.v);
+  chk('v5 迁移给老任务补上优先级 / 截止 / 子步骤 / 归档',
+    S6.tasks.length === 2 && S6.tasks.every(function (t) {
+      return t.prio === 'mid' && t.due === null && Array.isArray(t.steps) && t.steps.length === 0
+        && t.archived === false && t.archivedAt === null;
+    }), JSON.stringify(S6.tasks));
+  chk('v5 迁移保留老任务的番茄数与完成状态',
+    S6.tasks[0].done === 2 && S6.tasks[0].est === 3 && S6.tasks[0].completed === false
+    && S6.tasks[1].completed === true, JSON.stringify(S6.tasks.map(function (t) {
+      return t.title + ':' + t.done + '/' + t.est + ':' + t.completed;
+    })));
+  chk('v5 迁移不丢积分与标签', S6.points === 33 && S6.tasks[0].tag === '工作',
+    'points=' + S6.points + ' tag=' + S6.tasks[0].tag);
+  // 老任务迁移后能照常排序与显示
+  var fp6 = w5.__fp;
+  chk('老任务迁移后能按优先级 / 时长 / 时间排序',
+    fp6.sortTasks(S6.tasks, 'prio').length === 2
+    && fp6.sortTasks(S6.tasks, 'est')[0].id === 'o2'
+    && fp6.sortTasks(S6.tasks, 'created')[0].id === 'o1',
+    fp6.sortTasks(S6.tasks, 'est').map(function (t) { return t.id + ':' + t.est; }).join(','));
+  fp6.switchView('tasks');
+  fp6.taskFilter = 'all';
+  fp6.renderTasks();
+  var v5Rows = f.contentDocument.querySelectorAll('#taskList .task');
+  chk('老任务迁移后在列表里画得出来', v5Rows.length === 2,
+    'rows=' + v5Rows.length);
+  chk('老任务卡片也有进度与优先级',
+    f.contentDocument.querySelector('#taskList .task[data-id="o1"]').textContent.indexOf('已投入 2 个番茄 / 预计 3 个') >= 0
+    && !!f.contentDocument.querySelector('#taskList .task[data-id="o1"] .prio-mid'));
+
+  /* v6（单宠物 pet、没有 pets / deco / weather）→ v8：
+     宠物原样搬进 pets[0]，装饰一律默认款，不多送任何东西 */
+  var v6 = JSON.parse(JSON.stringify(legacy));
+  v6.v = 6;
+  v6.pet = {
+    type: 'dog', variant: 2, name: '豆丁', hunger: 61, mood: 72, energy: 55, clean: 44,
+    bondTotal: 188, fed: 9, lastTick: now, born: now - 86400000,
+    equipped: { neck: 'bell', head: null, eyes: null }
+  };
+  v6.daily = { '2024-01-01': { p: 1, m: 25, t: 0, pi: 10, po: 0 } };
+  v6.hut = { mat: 20, matTotal: 26, built: ['lamp'], builtAt: {}, zones: ['main'] };
+  v6.ach = { unlocked: {} };
+  v6.book = { months: {} };
+  w5.localStorage.setItem('focuspet.state.v1', JSON.stringify(v6));
+  await reloadFrame();
+  var w6 = f.contentWindow, S7 = w6.__fp.S;
+  chk('v6 存档迁移到 v8', S7.v === 8, 'v=' + S7.v);
+  chk('v6 迁移把单宠物原样搬进 pets[0]',
+    Array.isArray(S7.pets) && S7.pets.length === 1 && S7.activePet === 0
+    && Object.keys(S7).indexOf('pet') < 0
+    && S7.pets[0].name === '豆丁' && S7.pets[0].type === 'dog' && S7.pets[0].variant === 2
+    && S7.pets[0].hunger === 61 && Math.round(S7.pets[0].bondTotal) === 188
+    && S7.pets[0].fed === 9 && S7.pets[0].equipped.neck === 'bell',
+    JSON.stringify(S7.pets));
+  chk('v6 迁移补上默认装饰与天气（不凭空送款式）',
+    S7.deco.wall === 'warm' && S7.deco.floor === 'wood' && S7.deco.win === 'plain'
+    && S7.deco.owned.length === 3 && S7.settings.weather === 'auto',
+    JSON.stringify(S7.deco) + ' weather=' + S7.settings.weather);
+  chk('v6 迁移不丢积分与小屋', S7.points === 33 && S7.hut.built.join() === 'lamp',
+    'points=' + S7.points + ' built=' + S7.hut.built.join());
+  chk('v6 迁移后宠物页能画出两只位置（此时仍只有一只）',
+    !!f.contentDocument.querySelector('#hutScene svg') && !f.contentDocument.querySelector('#petSvgMate')
+    && f.contentDocument.querySelectorAll('#petPick .pp-chip').length === 2,
+    'chips=' + f.contentDocument.querySelectorAll('#petPick .pp-chip').length);
+
+  /* v7 双宠物存档：两只状态、当前主角、装饰、天气都要原样读回（升到 v8 但不丢东西） */
+  var v7 = JSON.parse(JSON.stringify(v6));
+  v7.v = 7;
+  delete v7.pet;
+  v7.pets = [
+    { id: 'p1', type: 'cat', variant: 0, name: '团子', hunger: 70, mood: 60, energy: 50, clean: 40,
+      bondTotal: 120, fed: 3, lastTick: now, born: now, equipped: { neck: null, head: null, eyes: null } },
+    { id: 'p2', type: 'dog', variant: 3, name: '豆豆', hunger: 30, mood: 90, energy: 20, clean: 80,
+      bondTotal: 40, fed: 1, lastTick: now, born: now, equipped: { neck: null, head: 'cap', eyes: null } }
+  ];
+  v7.activePet = 1;
+  v7.deco = { wall: 'mint', floor: 'wood', win: 'plain', owned: ['wall:mint', 'wall:warm', 'floor:wood', 'win:plain'] };
+  v7.settings = Object.assign({}, v6.settings, { weather: 'rain' });
+  w6.localStorage.setItem('focuspet.state.v1', JSON.stringify(v7));
+  await reloadFrame();
+  var w7 = f.contentWindow, S8 = w7.__fp.S;
+  chk('v7 双宠物存档完整读回',
+    S8.v === 8 && S8.pets.length === 2 && S8.activePet === 1
+    && S8.pets[1].name === '豆豆' && S8.pets[0].id === 'p1' && S8.pet === S8.pets[1],
+    'pets=' + S8.pets.length + ' active=' + S8.activePet);
+  chk('v7 存档里的装饰与天气原样保留',
+    S8.deco.wall === 'mint' && S8.deco.win === 'plain' && S8.settings.weather === 'rain'
+    && f.contentDocument.querySelector('#petStage').dataset.wall === 'mint'
+    && f.contentDocument.querySelector('#petStage').dataset.weather === 'rain',
+    JSON.stringify(S8.deco) + ' weather=' + S8.settings.weather);
+  chk('v7 双宠物场景里两只都在',
+    !!f.contentDocument.querySelector('#petBox #petSvg')
+    && !!f.contentDocument.querySelector('#petMate #petSvgMate'),
+    'mate=' + !!f.contentDocument.querySelector('#petMate #petSvgMate'));
+}
+
+/* ============================================================
+ * 8.5) 节奏：预约专注 / 每周建议 / 温和提醒（存档 v8）
+ * ========================================================== */
+async function testRhythm() {
+  var w = f.contentWindow, d = f.contentDocument, fp = w.__fp, S = fp.S;
+  fp.closeSheet();
+  fp.switchView('me');
+  await wait(80);
+  // 这段会切语言 / 字号，收尾要还原成进来时的偏好（后面的 i18n 段落依赖它）
+  var prefBefore = fp.langPrefNow(), fsBefore = fp.fontTierNow();
+
+  var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  var keyOf = function (off) {
+    var x = new Date();
+    x.setDate(x.getDate() + off);
+    return x.getFullYear() + '-' + p2(x.getMonth() + 1) + '-' + p2(x.getDate());
+  };
+
+  /* ---- 1) 每周节奏建议：只给能直接做的一条 ---- */
+  S.daily = {};
+  var a0 = fp.rhythmAdvice(S);
+  chk('近两周没有记录时只说「先完成 1 个」，不泛泛鼓励', a0.key === 'rhythm.none', a0.key);
+
+  var todayWd = (new Date().getDay() + 6) % 7;
+  var wdCnt = [0, 0, 0, 0, 0, 0, 0], days = [];
+  for (var i = 13; i >= 0; i--) {
+    var dd = new Date();
+    dd.setDate(dd.getDate() - i);
+    var wd = (dd.getDay() + 6) % 7;
+    wdCnt[wd] += 1;
+    days.push({ off: -i, wd: wd });
+  }
+  var weakWd = -1;
+  for (var q = 0; q < 7; q++) {
+    if (wdCnt[q] >= 2 && q !== todayWd) { weakWd = q; break; }
+  }
+  var fill = function (fn) {
+    S.daily = {};
+    days.forEach(function (x) {
+      var r = fn(x);
+      S.daily[keyOf(x.off)] = { p: r, m: r * 25, t: 0, pi: 0, po: 0 };
+    });
+  };
+
+  fill(function (x) { return x.wd === weakWd ? 0 : 4; });
+  S.settings.dailyGoal = 8;
+  var a1 = fp.rhythmAdvice(S);
+  chk('点名最容易断的那天，并给出当天的具体目标',
+    a1.key === 'rhythm.weak' && a1.wd === weakWd && a1.vars.g === 1 && a1.suffix === 'rhythm.dropSuffix',
+    JSON.stringify(a1));
+  fp.renderRhythmCard();
+  await wait(60);
+  var rcTxt = d.querySelector('#rhythmCard').textContent.replace(/\s+/g, ' ');
+  chk('建议卡把星期几与目标写进同一句', rcTxt.indexOf(fp.fmtWeekday(weakWd)) >= 0 && rcTxt.indexOf('1 个') >= 0,
+    rcTxt.slice(0, 70));
+  chk('建议卡给出近两周的底数（可核对，不空口）', /近 14 天 \d+ 个番茄/.test(rcTxt), rcTxt);
+  S.settings.dailyGoal = 1;
+  var a2 = fp.rhythmAdvice(S);
+  chk('目标已经落到 1 个时改成「那天就按 1 个安排」',
+    a2.key === 'rhythm.weak' && a2.suffix === 'rhythm.holdSuffix', JSON.stringify(a2));
+  S.settings.dailyGoal = 8;
+
+  fill(function (x) { return x.off <= -7 ? 4 : 0; });
+  var a3 = fp.rhythmAdvice(S);
+  chk('整体下滑时建议把日目标降下来（近 7 天 vs 前 7 天）',
+    a3.key === 'rhythm.drop' && a3.vars.d === 28 && a3.vars.g === 1, JSON.stringify(a3));
+
+  fill(function () { return 3; });
+  var a4 = fp.rhythmAdvice(S);
+  chk('稳定时只报底数与「保持这个目标」，不再加码',
+    a4.key === 'rhythm.steady' && a4.vars.a === '3' && a4.vars.g === 3, JSON.stringify(a4));
+
+  /* ---- 2) 预约专注：存档与原生两侧一起写 ---- */
+  var calls = [], nativeSc = '';
+  w.AndroidTimer = {
+    scheduleAlarm: function () { calls.push('alarm'); },
+    cancelAlarm: function () { calls.push('cancelAlarm'); },
+    scheduleFocus: function (at, title, body, action) {
+      calls.push({ fn: 'scheduleFocus', at: at, title: title, action: action });
+      nativeSc = JSON.stringify({ at: at, setAt: Date.now() });
+    },
+    cancelScheduledFocus: function () { calls.push('cancelFocus'); nativeSc = ''; },
+    getSchedule: function () { return nativeSc; },
+    getTimerState: function () {
+      return '{"running":false,"paused":false,"ended":false,"endAt":0,"remainMs":0,"mode":"focus","updatedAt":0}';
+    },
+    exactAlarmAllowed: function () { return true; },
+    openExactAlarmSettings: function () { }, setImmersiveFlag: function () { },
+    notify: function (tt) { calls.push({ fn: 'notify', title: tt }); },
+    vibrate: function () { }, awake: function () { }, toast: function () { }, shareText: function () { },
+    platform: function () { return 'android'; }
+  };
+
+  S.schedule = null;
+  S.timer.running = false; S.timer.endAt = null;
+  var at1 = Date.now() + 10 * 60000;
+  var okSet = fp.setSchedule(at1);
+  var sf = calls.filter(function (c) { return c && c.fn === 'scheduleFocus'; })[0];
+  chk('预约会写进存档并交给原生排闹钟',
+    okSet === true && !!S.schedule && S.schedule.at === at1 && !!sf && sf.at === at1,
+    'S=' + JSON.stringify(S.schedule) + ' calls=' + JSON.stringify(calls));
+  chk('原生闹钟带上本地化的标题与「开始」按钮',
+    !!sf && typeof sf.title === 'string' && sf.title.length > 0 && sf.action === '开始',
+    sf ? sf.title + ' / ' + sf.action : 'no call');
+  chk('已预约的时间显示在设置那一行',
+    d.querySelector('#schSub').textContent.indexOf(p2(new Date(at1).getHours()) + ':' + p2(new Date(at1).getMinutes())) >= 0,
+    d.querySelector('#schSub').textContent);
+  await wait(280);
+  var storedSc = JSON.parse(w.localStorage.getItem('focuspet.state.v1'));
+  chk('预约跨重启落盘（v8 存档里带着它）',
+    !!storedSc.schedule && storedSc.schedule.at === at1 && storedSc.v === 8,
+    'schedule=' + JSON.stringify(storedSc.schedule) + ' v=' + storedSc.v);
+
+  var at2 = Date.now() + 20 * 60000;
+  fp.setSchedule(at2);
+  chk('预约只存一条：再设一次是替换，不堆叠',
+    S.schedule.at === at2 && calls.filter(function (c) { return c && c.fn === 'scheduleFocus'; }).length === 2,
+    'at=' + S.schedule.at + ' calls=' + calls.filter(function (c) { return c && c.fn === 'scheduleFocus'; }).length);
+
+  nativeSc = '';
+  calls.length = 0;
+  fp.syncSchedule();
+  chk('存档有预约但原生侧丢了（被强行停止）时补排',
+    calls.some(function (c) { return c && c.fn === 'scheduleFocus' && c.at === at2; }), JSON.stringify(calls));
+
+  nativeSc = JSON.stringify({ at: at2, setAt: Date.now() });
+  calls.length = 0;
+  fp.syncSchedule();
+  chk('两侧已经一致时不再重复排闹钟',
+    !calls.some(function (c) { return c && c.fn === 'scheduleFocus'; }), JSON.stringify(calls));
+
+  S.schedule = { at: Date.now() - 1000, setAt: Date.now() - 60000 };
+  calls.length = 0;
+  fp.syncSchedule();
+  chk('已经过去的预约在启动时被清掉（不留一条死预约）',
+    S.schedule === null && calls.indexOf('cancelFocus') >= 0,
+    'S=' + JSON.stringify(S.schedule) + ' calls=' + JSON.stringify(calls));
+
+  fp.setSchedule(Date.now() + 30 * 60000);
+  calls.length = 0;
+  fp.clearSchedule();
+  chk('取消预约同时清掉原生闹钟', S.schedule === null && calls.indexOf('cancelFocus') >= 0, JSON.stringify(calls));
+  var okPast = fp.setSchedule(Date.now() - 60000);
+  chk('不允许预约一个已经过去的时间', okPast === false && S.schedule === null);
+
+  fp.setSchedule(Date.now() + 5 * 60000);
+  fp.resetTimer();
+  calls.length = 0;
+  var okStart = fp.startScheduledFocus();
+  chk('点通知上的「开始」直接开一段专注并把预约用掉',
+    okStart === true && S.timer.running === true && S.timer.mode === 'focus'
+    && S.schedule === null && calls.indexOf('cancelFocus') >= 0,
+    'running=' + S.timer.running + ' mode=' + S.timer.mode + ' S=' + JSON.stringify(S.schedule));
+  fp.pauseTimer(); fp.resetTimer();
+
+  fp.startTimer();
+  fp.setSchedule(Date.now() + 5 * 60000);
+  var atKeep = S.schedule.at;
+  var okBusy = fp.startScheduledFocus();
+  chk('正在专注时不会被预约打断（预约留着）',
+    okBusy === false && S.timer.running === true && !!S.schedule && S.schedule.at === atKeep,
+    'busy=' + okBusy + ' running=' + S.timer.running);
+  fp.pauseTimer(); fp.resetTimer(); fp.clearSchedule();
+
+  /* ---- 3) 温和提醒：连续两天空着才算，19 点后一天最多一次 ---- */
+  S.daily = {};
+  S.daily[keyOf(-1)] = { p: 0, m: 0, t: 0, pi: 0, po: 0 };
+  S.daily[keyOf(-2)] = { p: 0, m: 0, t: 0, pi: 0, po: 0 };
+  S.settings.nudge = true;
+  S.nudge = { lastDay: null };
+  var evening = new Date(); evening.setHours(20, 0, 0, 0);
+  var morning = new Date(); morning.setHours(9, 0, 0, 0);
+  chk('昨天与前天都没有番茄才认为「断了两天」', fp.nudgeIdle() === true);
+  chk('固定时段之前不主动提醒', fp.nudgeDue(morning.getTime()) === false);
+  chk('固定时段之后、今天还没提醒过 → 可以提醒', fp.nudgeDue(evening.getTime()) === true);
+  calls.length = 0;
+  var okNudge = fp.maybeNudge(evening.getTime());
+  chk('提醒一次会落盘节流日期，并顺带给一条系统通知',
+    okNudge === true && S.nudge.lastDay === keyOf(0) && calls.some(function (c) { return c && c.fn === 'notify'; }),
+    'lastDay=' + S.nudge.lastDay + ' calls=' + JSON.stringify(calls));
+  chk('同一天不会再提醒第二次（每天最多一次）',
+    fp.maybeNudge(evening.getTime()) === false && fp.nudgeDue(evening.getTime()) === false);
+
+  S.daily[keyOf(-1)] = { p: 2, m: 50, t: 0, pi: 0, po: 0 };
+  chk('昨天有番茄时就不提醒', fp.nudgeIdle() === false && fp.nudgePending(evening.getTime()) === false);
+
+  S.daily[keyOf(-1)] = { p: 0, m: 0, t: 0, pi: 0, po: 0 };
+  S.nudge = { lastDay: null };
+  S.settings.nudge = false;
+  fp.renderNudgeCard();
+  await wait(40);
+  chk('关掉温和提醒后小卡也不出现',
+    d.querySelector('#nudgeCard').hidden === true && fp.nudgeDue(evening.getTime()) === false,
+    'hidden=' + d.querySelector('#nudgeCard').hidden);
+  S.settings.nudge = true;
+  fp.renderNudgeCard();
+  await wait(40);
+  chk('打开后小卡出现，文案克制（不制造负债感）',
+    d.querySelector('#nudgeCard').hidden === false
+    && d.querySelector('#nudgeCard').textContent.indexOf(fp.T('nudge.body')) >= 0,
+    d.querySelector('#nudgeCard').textContent.replace(/\s+/g, ' ').slice(0, 44));
+  var dis = d.querySelector('#nudgeDismiss');
+  if (dis) { dis.click(); await wait(60); }
+  chk('点「今天先不看」后当天不再出现',
+    d.querySelector('#nudgeCard').hidden === true && S.nudge.lastDay === keyOf(0),
+    'lastDay=' + S.nudge.lastDay);
+
+  chk('设置里的温和提醒开关默认是开的',
+    d.querySelector('#swNudge').getAttribute('aria-checked') === 'true',
+    d.querySelector('#swNudge').getAttribute('aria-checked'));
+  d.querySelector('#swNudge').click();
+  await wait(60);
+  chk('开关可以单独关掉并落盘',
+    S.settings.nudge === false && d.querySelector('#swNudge').getAttribute('aria-checked') === 'false',
+    'nudge=' + S.settings.nudge);
+  d.querySelector('#swNudge').click();
+  await wait(60);
+  chk('再点一下又打开', S.settings.nudge === true);
+
+  /* ---- 4) 存档 v8：导出 / 导入校验覆盖新字段 ---- */
+  S.schedule = { at: Date.now() + 40 * 60000, setAt: Date.now() };
+  S.nudge = { lastDay: keyOf(0) };
+  S.settings.nudge = true;
+  var expJson = fp.exportData();
+  fp.closeSheet();
+  var exp = JSON.parse(expJson);
+  chk('导出备份带上预约与温和提醒状态',
+    !!exp.schedule && exp.schedule.at === S.schedule.at && !!exp.nudge && exp.nudge.lastDay === keyOf(0)
+    && exp.settings.nudge === true && exp.v === 8,
+    JSON.stringify(exp.schedule) + ' ' + JSON.stringify(exp.nudge) + ' v=' + exp.v);
+
+  var b1 = JSON.parse(expJson);
+  b1.schedule = { at: Date.now() - 3600000 };
+  var r1 = fp.validateBackup(JSON.stringify(b1));
+  chk('导入校验：已经过去的预约被清掉并给出提示',
+    r1.ok === true && r1.data.schedule === null && r1.warns.length >= 1,
+    JSON.stringify(r1.data.schedule) + ' warns=' + r1.warns.length);
+
+  var b2 = JSON.parse(expJson);
+  b2.schedule = { at: 'soon' };
+  var r2 = fp.validateBackup(JSON.stringify(b2));
+  chk('导入校验：预约格式坏掉就清空并提示', r2.ok === true && r2.data.schedule === null && r2.warns.length >= 1);
+
+  var b3 = JSON.parse(expJson);
+  b3.nudge = 'oops';
+  b3.settings.nudge = 'yes';
+  var r3 = fp.validateBackup(JSON.stringify(b3));
+  chk('导入校验：提醒状态与开关的脏值被修正',
+    r3.ok === true && !('nudge' in r3.data) && r3.data.settings.nudge === true && r3.warns.length >= 2,
+    JSON.stringify(r3.data.nudge) + ' ' + r3.data.settings.nudge + ' warns=' + JSON.stringify(r3.warns));
+
+  var r4 = fp.validateBackup(expJson);
+  chk('导入校验：合法的预约原样保留',
+    r4.ok === true && !!r4.data.schedule && r4.data.schedule.at === S.schedule.at, JSON.stringify(r4.data.schedule));
+
+  calls.length = 0;
+  fp.importText(expJson);
+  S = fp.S;
+  chk('导入之后把预约重排给原生',
+    calls.some(function (c) { return c && c.fn === 'scheduleFocus'; }), JSON.stringify(calls));
+
+  /* ---- 5) 预约面板：能开能设，320 宽不溢出 ---- */
+  fp.openScheduleSheet();
+  await wait(80);
+  chk('预约面板有「今天 / 明天」与时间输入',
+    !!d.querySelector('#schDay') && !!d.querySelector('#schTime') && !!d.querySelector('#schSave'),
+    d.querySelector('#sheetBody').textContent.replace(/\s+/g, ' ').slice(0, 44));
+  d.querySelector('#schTime').value = '07:15';
+  d.querySelector('#schDay [data-v="tomorrow"]').click();
+  await wait(40);
+  d.querySelector('#schSave').click();
+  await wait(80);
+  var expAt = new Date();
+  expAt.setDate(expAt.getDate() + 1);
+  expAt.setHours(7, 15, 0, 0);
+  chk('在面板里设「明天 07:15」会精确落到存档',
+    !!S.schedule && S.schedule.at === expAt.getTime(),
+    JSON.stringify(S.schedule) + ' expect=' + expAt.getTime());
+  fp.closeSheet();
+  fp.clearSchedule();
+
+  try { delete w.AndroidTimer; } catch (e) { w.AndroidTimer = undefined; }
+
+  f.style.width = '320px';
+  d.documentElement.setAttribute('data-theme', 'dark');
+  fp.setLang('en'); fp.setFontTier('xl');
+  fp.switchView('me');
+  await wait(140);
+  chk('320 宽 + 英文 + 最大字号：节奏卡不横向溢出',
+    d.documentElement.scrollWidth <= 321, 'scrollWidth=' + d.documentElement.scrollWidth);
+  var schRow = d.querySelector('#setSchedule').getBoundingClientRect();
+  chk('预约设置那一行触控高度 ≥48dp', schRow.height >= 48, Math.round(schRow.height));
+  // 开关本身是 32 高的轨道，真正的手指落点是它所在的那一行（M3 list item）
+  var nudgeRow = d.querySelector('#swNudge').closest('.li').getBoundingClientRect();
+  chk('温和提醒开关所在行的触控高度 ≥48dp', nudgeRow.height >= 48, Math.round(nudgeRow.height));
+  fp.openScheduleSheet();
+  await wait(80);
+  var sheetEl = d.querySelector('#sheet');
+  chk('320 宽 + 英文：预约面板不横向溢出',
+    sheetEl.scrollWidth <= sheetEl.clientWidth + 1, sheetEl.scrollWidth + '>' + sheetEl.clientWidth);
+  fp.closeSheet();
+  fp.setLang(prefBefore); fp.setFontTier(fsBefore);
+  f.style.width = '390px';
+  d.documentElement.setAttribute('data-theme', 'dark');
+  await wait(80);
+}
+
+/* ============================================================
+ * 9) 中英双语 / 字号档位 / 无障碍 / 320·390 交叉布局
+ *   这些都是「界面层」的约定，所以单独一段，参数从 runTests 传进来
+ * ========================================================== */
+async function testI18nA11y(w, d, fp, S, f) {
+  await wait(60);
+
+  // 回到一个确定的状态：英文检查要能排除用户数据（任务标题 / 宠物名）本身是中文
+  S.pets.forEach(function (p, i) { p.name = 'Pet' + (i + 1); });
+  S.tasks.forEach(function (t) { t.title = 'Item'; t.tag = 'tag'; });
+  S.logs.forEach(function (l) { if (l.task) l.task = 'Item'; });
+  fp.renderAll(); await wait(40);
+
+  /* ---- 9.1 语言表 ---- */
+  function flatKeys(o, p, out) {
+    out = out || {};
+    p = p || '';
+    Object.keys(o).forEach(function (k) {
+      var v = o[k];
+      if (v && typeof v === 'object' && !Array.isArray(v)) flatKeys(v, p + k + '.', out);
+      else out[p + k] = v;
+    });
+    return out;
+  }
+  var zhF = flatKeys(fp.I18N.zh), enF = flatKeys(fp.I18N.en);
+  var zhOnly = Object.keys(zhF).filter(function (k) { return !(k in enF); });
+  var enOnly = Object.keys(enF).filter(function (k) { return !(k in zhF); });
+  chk('语言表 zh / en 键完全对齐（漏一条都能发现）',
+    zhOnly.length === 0 && enOnly.length === 0 && Object.keys(zhF).length > 400,
+    'zh=' + Object.keys(zhF).length + ' en=' + Object.keys(enF).length
+    + ' zhOnly=' + zhOnly.slice(0, 6) + ' enOnly=' + enOnly.slice(0, 6));
+  var emptyVals = Object.keys(zhF).filter(function (k) {
+    var v = zhF[k];
+    return !(typeof v === 'string' && v.trim()) && !(Array.isArray(v) && v.length);
+  });
+  chk('语言表没有空文案', emptyVals.length === 0, emptyVals.slice(0, 8));
+  chk('所有 T() 取词都命中语言表（渲染过程中零回落）',
+    Object.keys(fp.I18N_MISSING).length === 0, Object.keys(fp.I18N_MISSING).slice(0, 8));
+  chk('静态文案全部走 data-i18n（不在 HTML 里写死中文）',
+    d.querySelectorAll('[data-i18n],[data-i18n-aria],[data-i18n-ph],[data-i18n-title]').length >= 120,
+    d.querySelectorAll('[data-i18n],[data-i18n-aria],[data-i18n-ph],[data-i18n-title]').length + ' 处');
+
+  var hasCJK = function (s) { return /[\u4e00-\u9fff]/.test(String(s || '')); };
+  var zhBrand = d.querySelector('.brand-name').textContent;
+  var zhStart = d.querySelector('#btnMain').textContent;
+  chk('默认语言跟随系统（auto），落在中/英之一',
+    ['auto'].indexOf(fp.langPrefNow()) >= 0 && ['zh', 'en'].indexOf(fp.langNow()) >= 0,
+    'pref=' + fp.langPrefNow() + ' lang=' + fp.langNow());
+
+  fp.setLang('en'); await wait(80);
+  chk('切英文：<html lang>、品牌名、主按钮一起变',
+    d.documentElement.lang === 'en' && d.querySelector('.brand-name').textContent === 'FocusPet'
+    && d.querySelector('#btnMain').textContent === 'Start focus',
+    d.documentElement.lang + ' / ' + d.querySelector('.brand-name').textContent
+    + ' / ' + d.querySelector('#btnMain').textContent);
+  chk('切英文：底部导航五个页面都换',
+    Array.prototype.map.call(d.querySelectorAll('.tab span'), function (x) { return x.textContent; }).join(',')
+    === 'Focus,Tasks,Pet,Shop,Me',
+    Array.prototype.map.call(d.querySelectorAll('.tab span'), function (x) { return x.textContent; }).join(','));
+  chk('切英文：时长格式随语言（65 分钟 → 1 h 5 m）', fp.fmtMin(65) === '1 h 5 m', fp.fmtMin(65));
+  chk('切英文：日期格式随语言（月日 + 时刻）',
+    /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{2}:\d{2}$/.test(fp.fmtDateTime(Date.now())),
+    fp.fmtDateTime(Date.now()));
+  chk('切英文：星期与月份格式随语言',
+    /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/.test(fp.fmtWeekday(2)) && /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4}$/.test(fp.fmtMonthLabel(2026, 1)),
+    fp.fmtWeekday(2) + ' / ' + fp.fmtMonthLabel(2026, 1));
+
+  /* 五个页面 + 抽屉 + 弹窗里都不该再有中文（用户数据已换成 ASCII） */
+  var zhLeft = [];
+  for (var vi = 0; vi < 5; vi++) {
+    var vname = ['focus', 'tasks', 'pet', 'shop', 'me'][vi];
+    fp.switchView(vname); await wait(50);
+    var txt = d.querySelector('#view-' + vname).textContent;
+    if (hasCJK(txt)) zhLeft.push(vname + ':' + (txt.match(/[\u4e00-\u9fff][^\s]{0,6}/) || [''])[0]);
+  }
+  chk('切英文后五个页面都没有残留中文', zhLeft.length === 0, zhLeft.join(' | '));
+
+  var sheetZh = [];
+  function scanSheet(name, open, ignoreSel) {
+    fp.closeSheet();
+    open();
+    var host = d.querySelector('#sheetBody').cloneNode(true);
+    // 语言选项本来就该显示各语言自己的写法（简体中文 / English），不算残留
+    if (ignoreSel) Array.prototype.forEach.call(host.querySelectorAll(ignoreSel), function (x) { x.remove(); });
+    var t = host.textContent;
+    if (hasCJK(t)) sheetZh.push(name + ':' + (t.match(/[\u4e00-\u9fff][^\s]{0,6}/) || [''])[0]);
+    fp.closeSheet();
+  }
+  scanSheet('时长设置', function () { fp.openDurationSheet(); });
+  scanSheet('显示与语言', function () { fp.openDisplaySheet(); }, '#langSeg');
+  scanSheet('小屋布置', function () { fp.openDecoSheet(); });
+  scanSheet('喂食', function () { fp.openFeedSheet(); });
+  scanSheet('历史快照', function () { fp.openSnapshotSheet(); });
+  scanSheet('成就详情', function () { fp.openAchSheet('first_focus'); });
+  scanSheet('年鉴', function () { fp.openBookSheet && fp.openBookSheet(0); });
+  scanSheet('任务详情', function () { fp.openTaskDetail(S.tasks[0].id); });
+  scanSheet('今日目标', function () { fp.openGoalSheet(); });
+  scanSheet('选任务', function () { fp.openTaskPicker(); });
+  chk('切英文后抽屉与弹窗都没有残留中文', sheetZh.length === 0, sheetZh.join(' | '));
+
+  chk('成就名 / 年鉴标题走语言表', fp.achName(fp.Achievements.get('first_focus')) === 'First pomodoro'
+    && fp.T('book.title') === 'Yearbook · memories',
+    fp.achName(fp.Achievements.get('first_focus')) + ' / ' + fp.T('book.title'));
+  chk('语言偏好单独存 prefs，不进主存档',
+    !!w.localStorage.getItem('focuspet.prefs.v1')
+    && JSON.parse(w.localStorage.getItem('focuspet.prefs.v1')).lang === 'en'
+    && JSON.stringify(JSON.parse(w.localStorage.getItem('focuspet.state.v1'))).indexOf('"lang"') < 0,
+    w.localStorage.getItem('focuspet.prefs.v1'));
+
+  fp.setLang('zh'); await wait(60);
+  chk('切回中文能完整恢复',
+    d.documentElement.lang === 'zh-CN' && d.querySelector('.brand-name').textContent === zhBrand
+    && d.querySelector('#btnMain').textContent === zhStart,
+    d.querySelector('.brand-name').textContent + ' / ' + d.querySelector('#btnMain').textContent);
+
+  /* ---- 9.2 字号三档：整体走 M3 阶梯变量 ---- */
+  var h1 = d.querySelector('#view-focus .hi h1');
+  var fsOf = function (el) { return parseFloat(w.getComputedStyle(el).fontSize); };
+  fp.setFontTier('std'); await wait(40);
+  var fsStd = fsOf(h1), fsBodyStd = fsOf(d.querySelector('#streakLine'));
+  fp.setFontTier('lg'); await wait(40);
+  var fsLg = fsOf(h1), fsBodyLg = fsOf(d.querySelector('#streakLine'));
+  fp.setFontTier('xl'); await wait(40);
+  var fsXl = fsOf(h1), fsBodyXl = fsOf(d.querySelector('#streakLine'));
+  chk('三档字号逐级放大（标题与正文一起长）',
+    fsLg > fsStd && fsXl > fsLg && fsBodyXl > fsBodyLg && fsBodyLg > fsBodyStd,
+    'h1 ' + fsStd + '/' + fsLg + '/' + fsXl + '  body ' + fsBodyStd + '/' + fsBodyLg + '/' + fsBodyXl);
+  chk('档位落在 <html data-fs> 且倍率就是 M3 阶梯的 --fp-fs',
+    d.documentElement.getAttribute('data-fs') === 'xl'
+    && w.getComputedStyle(d.documentElement).getPropertyValue('--fp-fs').trim() === '1.28',
+    d.documentElement.getAttribute('data-fs') + ' / '
+    + w.getComputedStyle(d.documentElement).getPropertyValue('--fp-fs').trim());
+  chk('字号档位也持久化到 prefs',
+    JSON.parse(w.localStorage.getItem('focuspet.prefs.v1')).fs === 'xl',
+    w.localStorage.getItem('focuspet.prefs.v1'));
+
+  /* 与系统字体缩放叠加：字号阶梯是 rem，系统把根字号调大后仍按比例放大，且不溢出 */
+  d.documentElement.style.fontSize = '20px';   // 模拟系统字体 125%
+  await wait(40);
+  var fsStack = fsOf(h1);
+  var stackScale = fsStack / fsXl;
+  chk('与系统字体缩放叠加：App 档位 × 系统缩放同时生效',
+    stackScale > 1.2 && stackScale < 1.3, '1.28 档 → ' + fsXl + 'px，系统 125% 后 ' + fsStack + 'px（×' + stackScale.toFixed(2) + '）');
+  d.documentElement.style.fontSize = '';
+  f.style.width = '320px'; await wait(40);
+  var stackOver = d.documentElement.scrollWidth > 321;
+  d.documentElement.style.fontSize = '20px'; await wait(40);
+  chk('系统字体放大 + 最大档位 + 最窄屏也不横向溢出',
+    !stackOver && d.documentElement.scrollWidth <= 321,
+    'scrollWidth=' + d.documentElement.scrollWidth);
+  d.documentElement.style.fontSize = '';
+  f.style.width = '390px'; await wait(30);
+
+  /* ---- 9.3 320 / 390 × 深浅 × 中英 × 三档：不横向溢出、不裁字 ---- */
+  var overflow = [];
+  var widths = [320, 390], themes = ['dark', 'light'], langs = ['zh', 'en'], tiers = ['std', 'lg', 'xl'];
+  f.style.width = '390px';
+  for (var ti = 0; ti < themes.length; ti++) {
+    for (var wi = 0; wi < widths.length; wi++) {
+      for (var li = 0; li < langs.length; li++) {
+        for (var fi = 0; fi < tiers.length; fi++) {
+          f.style.width = widths[wi] + 'px';
+          d.documentElement.setAttribute('data-theme', themes[ti]);
+          fp.setLang(langs[li]);
+          fp.setFontTier(tiers[fi]);
+          await wait(20);
+          var tag = widths[wi] + '/' + themes[ti] + '/' + langs[li] + '/' + tiers[fi];
+          if (d.documentElement.scrollWidth > widths[wi] + 1 || d.body.scrollWidth > widths[wi] + 1) {
+            overflow.push(tag + ' 页面横向溢出 ' + d.documentElement.scrollWidth);
+          }
+          for (var vj = 0; vj < 5; vj++) {
+            var vn = ['focus', 'tasks', 'pet', 'shop', 'me'][vj];
+            fp.switchView(vn);
+            await wait(10);
+            var view = d.querySelector('#view-' + vn);
+            if (view.scrollWidth > view.clientWidth + 1) {
+              overflow.push(tag + ' ' + vn + ' 溢出 ' + view.scrollWidth + '>' + view.clientWidth);
+            }
+            var cards = view.querySelectorAll('.card,.li,.btn-row,.task,.item,.focus-meta,.today-strip');
+            Array.prototype.forEach.call(cards, function (el) {
+              var r = el.getBoundingClientRect();
+              if (r.width && (r.right > widths[wi] + 1 || r.left < -1)) {
+                overflow.push(tag + ' ' + vn + ' ' + el.className + ' 越界 ' + Math.round(r.left) + '~' + Math.round(r.right));
+              }
+            });
+          }
+        }
+      }
+    }
+  }
+  chk('320/390 × 深/浅 × 中/英 × 三档字号：无横向溢出', overflow.length === 0, overflow.slice(0, 5).join(' | '));
+
+  // 大字号 + 最窄 + 英文：抽屉里也不能横向溢出
+  f.style.width = '320px'; d.documentElement.setAttribute('data-theme', 'dark');
+  fp.setLang('en'); fp.setFontTier('xl'); await wait(40);
+  var sheetOver = [];
+  scanSheet('时长设置', function () { fp.openDurationSheet(); if (d.querySelector('#sheet').scrollWidth > d.querySelector('#sheet').clientWidth + 1) sheetOver.push('时长'); });
+  scanSheet('显示与语言', function () { fp.openDisplaySheet(); if (d.querySelector('#sheet').scrollWidth > d.querySelector('#sheet').clientWidth + 1) sheetOver.push('显示'); });
+  scanSheet('小屋布置', function () { fp.openDecoSheet(); if (d.querySelector('#sheet').scrollWidth > d.querySelector('#sheet').clientWidth + 1) sheetOver.push('布置'); });
+  scanSheet('成就详情', function () { fp.openAchSheet('first_focus'); if (d.querySelector('#sheet').scrollWidth > d.querySelector('#sheet').clientWidth + 1) sheetOver.push('成就'); });
+  scanSheet('年鉴', function () { fp.openBookSheet && fp.openBookSheet(0); if (d.querySelector('#sheet').scrollWidth > d.querySelector('#sheet').clientWidth + 1) sheetOver.push('年鉴'); });
+  scanSheet('任务详情', function () { fp.openTaskDetail(S.tasks[0].id); if (d.querySelector('#sheet').scrollWidth > d.querySelector('#sheet').clientWidth + 1) sheetOver.push('任务详情'); });
+  scanSheet('清空确认', function () { fp.openClearSheet ? fp.openClearSheet() : d.querySelector('#btnClearAll').click(); if (d.querySelector('#sheet').scrollWidth > d.querySelector('#sheet').clientWidth + 1) sheetOver.push('清空确认'); });
+  chk('320 宽 + 最大字号 + 英文：抽屉不横向溢出', sheetOver.length === 0, sheetOver.join(' | '));
+
+  // 不裁字：文本没有被 text-overflow 截断（只看会显示「…」的元素）
+  var clipped = [];
+  Array.prototype.forEach.call(d.querySelectorAll('#view-focus *, #view-tasks *, #view-pet *, #view-me *'), function (el) {
+    var cs = w.getComputedStyle(el);
+    if (cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap' && el.children.length === 0
+      && el.scrollWidth > el.clientWidth + 1 && (el.textContent || '').trim()) {
+      clipped.push(el.className + ':' + el.textContent.trim().slice(0, 8));
+    }
+  });
+  chk('最大字号下没有「…」截断的文案', clipped.length === 0, clipped.slice(0, 5).join(' | '));
+
+  /* ---- 9.4 无障碍：可访问名 / 焦点顺序 / 减少动画 ---- */
+  fp.setLang('zh'); fp.setFontTier('std'); await wait(40);
+  var unnamed = [];
+  for (var vk = 0; vk < 5; vk++) {
+    fp.switchView(['focus', 'tasks', 'pet', 'shop', 'me'][vk]);
+    await wait(30);
+    Array.prototype.forEach.call(d.querySelectorAll('button,[role="switch"],[role="tab"]'), function (b) {
+      if (b.offsetParent === null && b !== d.activeElement) return;
+      var nm = (b.getAttribute('aria-label') || b.textContent || '').trim();
+      if (!nm) unnamed.push(b.id || b.className || b.tagName);
+    });
+  }
+  chk('所有按钮 / 开关都有可访问名（图标按钮靠 aria-label）', unnamed.length === 0, unnamed.slice(0, 6).join(' | '));
+
+  var unlabeled = [];
+  Array.prototype.forEach.call(d.querySelectorAll('input,textarea,select'), function (el) {
+    var lab = el.getAttribute('aria-label') || el.getAttribute('placeholder')
+      || (el.id && d.querySelector('label[for="' + el.id + '"]'));
+    if (!lab) unlabeled.push(el.id || el.name || el.type);
+  });
+  chk('所有表单控件都有标签（aria-label / label / placeholder）', unlabeled.length === 0, unlabeled.join(' | '));
+
+  var badBars = [];
+  Array.prototype.forEach.call(d.querySelectorAll('[role="progressbar"]'), function (el) {
+    if (!el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby')) badBars.push('label');
+    if (el.getAttribute('aria-valuenow') === null) badBars.push('value');
+  });
+  chk('进度条都带 aria-label 与 aria-valuenow', badBars.length === 0, badBars.join(' | '));
+
+  chk('有跳过导航的跳转链接（键盘第一下 Tab 能直达主内容）',
+    !!d.querySelector('.skip-link') && (d.querySelector('.skip-link').getAttribute('href') === '#main')
+    && !!d.querySelector('main#main'));
+
+  // 抽屉：焦点进来、Tab 不出圈、关掉回原位
+  var opener = d.querySelector('#setDur');
+  opener.focus();
+  opener.click();
+  await wait(60);
+  chk('打开抽屉后焦点落在弹层内', d.querySelector('#mask').contains(d.activeElement),
+    d.activeElement && (d.activeElement.id || d.activeElement.tagName));
+  chk('打开抽屉时主区被标成 inert（背后不可聚焦）',
+    d.querySelector('#app').hasAttribute('inert') && d.querySelector('#app').getAttribute('aria-hidden') === 'true');
+  chk('抽屉的无障碍标签跟着标题走', !!d.querySelector('#sheet').getAttribute('aria-labelledby')
+    && d.querySelector('#sheet').getAttribute('aria-labelledby') === d.querySelector('#sheetBody h2').id);
+  var tabEv = function (shift) {
+    var ev = new w.KeyboardEvent('keydown', { key: 'Tab', shiftKey: !!shift, bubbles: true, cancelable: true });
+    d.activeElement.dispatchEvent(ev);
+    return ev;
+  };
+  // 从第一项 Shift+Tab 应绕到弹层最后一项，从最后一项 Tab 应绕回第一项
+  var focusables = d.querySelectorAll('#sheet a[href],#sheet button:not([disabled]),#sheet input:not([disabled]),#sheet textarea:not([disabled]),#sheet [tabindex]:not([tabindex="-1"])');
+  var firstEl = focusables[0], lastEl = focusables[focusables.length - 1];
+  lastEl.focus(); tabEv(false); await wait(20);
+  var wrappedToFirst = d.activeElement === firstEl;
+  firstEl.focus(); tabEv(true); await wait(20);
+  var wrappedToLast = d.activeElement === lastEl;
+  chk('Tab / Shift+Tab 在抽屉内循环，不会跑到背后页面', wrappedToFirst && wrappedToLast,
+    'tab→' + wrappedToFirst + ' shift→' + wrappedToLast);
+  fp.closeSheet(); await wait(40);
+  chk('关掉抽屉后焦点回到打开它的按钮，主区解除 inert',
+    d.activeElement === opener && !d.querySelector('#app').hasAttribute('inert'),
+    d.activeElement && (d.activeElement.id || d.activeElement.tagName));
+
+  // 动效遵守系统「减少动画」
+  var cssTxt = '';
+  try {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', '../styles.css', false);
+    xhr.send(null);
+    cssTxt = xhr.responseText || '';
+  } catch (e) { cssTxt = ''; }
+  chk('CSS 里有 prefers-reduced-motion 分支（系统要求减少动画时全站静止）',
+    cssTxt.indexOf('prefers-reduced-motion') >= 0, cssTxt ? '含该媒体查询' : '读不到 styles.css');
+
+  /* ---- 9.5 深浅两套的文字对比度都 ≥ 4.5:1 ---- */
+  function lin(c) { c = c / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+  function parseColor(s) {
+    s = String(s).trim();
+    if (s.charAt(0) === '#') {
+      var h = s.slice(1);
+      if (h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    }
+    var m = s.match(/(\d+(?:\.\d+)?)/g);
+    return m && m.length >= 3 ? [Number(m[0]), Number(m[1]), Number(m[2])] : null;
+  }
+  function lum(rgbv) { return 0.2126 * lin(rgbv[0]) + 0.7152 * lin(rgbv[1]) + 0.0722 * lin(rgbv[2]); }
+  function ratio(a, b) {
+    var la = lum(parseColor(a)), lb = lum(parseColor(b));
+    var hi = Math.max(la, lb), lo = Math.min(la, lb);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+  function tok(n) { return w.getComputedStyle(d.documentElement).getPropertyValue(n).trim(); }
+  var pairList = [
+    ['--md-on-surface', '--md-surface'],
+    ['--md-on-surface', '--md-surface-container-low'],
+    ['--md-on-surface', '--md-surface-container-high'],
+    ['--md-on-surface-variant', '--md-surface'],
+    ['--md-on-surface-variant', '--md-surface-container'],
+    ['--md-on-surface-variant', '--md-surface-container-high'],
+    ['--dim2', '--md-surface-container-low'],
+    ['--md-primary', '--md-surface'],
+    ['--md-secondary', '--md-surface-container'],
+    ['--md-custom-gold', '--md-surface-container-high'],
+    ['--md-error', '--md-surface'],
+    ['--md-on-secondary-container', '--md-secondary-container'],
+    ['--md-on-primary-container', '--md-primary-container'],
+    ['--md-on-custom-gold-container', '--md-custom-gold-container']
+  ];
+  var lowContrast = [];
+  ['dark', 'light'].forEach(function (th) {
+    d.documentElement.setAttribute('data-theme', th);
+    pairList.forEach(function (p) {
+      var fg = tok(p[0]), bg = tok(p[1]);
+      if (fg && bg) {
+        var r = ratio(fg, bg);
+        if (r < 4.5) lowContrast.push(th + ' ' + p[0] + '/' + p[1] + '=' + r.toFixed(2));
+      }
+    });
+  });
+  chk('深色 / 浅色两套文字对比度都 ≥ 4.5:1', lowContrast.length === 0, lowContrast.join(' | '));
+
+  // 半透明的「已完成任务」也不掉到 4.5 以下（.task.done 用 opacity 淡化）
+  d.documentElement.setAttribute('data-theme', 'light');
+  var onv = parseColor(tok('--md-on-surface-variant')), lowBg = parseColor(tok('--md-surface-container-low'));
+  var doneA = 0.84;
+  var blended = onv.map(function (c, i) { return Math.round(c * doneA + lowBg[i] * (1 - doneA)); });
+  var blendRatio = (Math.max(lum(blended), lum(lowBg)) + 0.05) / (Math.min(lum(blended), lum(lowBg)) + 0.05);
+  chk('已完成任务的淡化文字仍在 4.5:1 以上', blendRatio >= 4.5, blendRatio.toFixed(2));
+
+  // 收尾：恢复到默认外观，别把状态留给下一次
+  d.documentElement.setAttribute('data-theme', 'dark');
+  f.style.width = '390px';
+  fp.setLang('zh'); fp.setFontTier('std'); await wait(30);
 }
 window.addEventListener('error', function (e) { lines.push('WINDOW-ERR | ' + e.message); flush(); });
 </script>

@@ -25,7 +25,7 @@ TOKEN = os.environ.get("GH_TOKEN", "").strip()
 OWNER = (sys.argv[1] if len(sys.argv) > 1 else "lechangdeliaoji").strip()
 REPO = (sys.argv[2] if len(sys.argv) > 2 else "focuspet").strip()
 BRANCH = (sys.argv[3] if len(sys.argv) > 3 else "main").strip()
-MESSAGE = "番茄宠物 v1.0：番茄钟 + 积分激励 + 宠物养成 + 商店兑换"
+MESSAGE = "番茄宠物 v1.1：番茄钟 + 积分激励 + 宠物养成 + 商店兑换"
 
 
 def call(method, path, body=None, timeout=180):

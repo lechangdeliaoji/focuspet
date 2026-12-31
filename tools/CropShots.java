@@ -7,7 +7,7 @@ public class CropShots {
     public static void main(String[] a) throws Exception {
         int w = a.length > 0 ? Integer.parseInt(a[0]) : 392;
         int h = a.length > 1 ? Integer.parseInt(a[1]) : 846;
-        String[] names = {"01-focus", "02-pet", "03-shop", "04-onboarding", "05-backup"};
+        String[] names = {"01-focus", "02-tasks", "03-pet", "04-shop", "05-onboarding", "06-me"};
         for (String n : names) {
             File f = new File("docs/screenshots/" + n + ".png");
             if (!f.exists()) continue;

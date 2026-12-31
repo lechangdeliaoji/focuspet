@@ -18,20 +18,21 @@ UPLOADS = "https://uploads.github.com"
 TOKEN = os.environ.get("GH_TOKEN", "").strip()
 OWNER = (sys.argv[1] if len(sys.argv) > 1 else "lechangdeliaoji").strip()
 REPO = (sys.argv[2] if len(sys.argv) > 2 else "focuspet").strip()
-TAG = (sys.argv[3] if len(sys.argv) > 3 else "v1.0").strip()
-APK = (sys.argv[4] if len(sys.argv) > 4 else "FocusPet-v1.0.apk").strip()
+TAG = (sys.argv[3] if len(sys.argv) > 3 else "v1.1").strip()
+APK = (sys.argv[4] if len(sys.argv) > 4 else "FocusPet-v1.1.apk").strip()
 
-NAME = "番茄宠物 FocusPet v1.0"
+NAME = "番茄宠物 FocusPet v1.1"
 BODY = """一个离线可用的番茄钟 + 积分激励 + 宠物养成 App。
 
-- 计时：专注 25 / 短休 5 / 长休 15，可自定义，精确闹钟到点通知
+- 计时：专注 25 / 短休 5 / 长休 15，可自定义，精确闹钟到点通知，通知栏可直接暂停 / 继续 / 结束
 - 积分：完成番茄、勾选任务、连续四轮、每日目标、每日签到
-- 宠物：猫或狗，喂食 / 玩耍 / 抚摸 / 洗澡，饿着会掉心情
+- 木料：番茄换木料，12 件家当把小屋一点点建起来，季节按月份自动更换
+- 宠物：猫或狗，最多两只，喂食 / 玩耍 / 抚摸 / 洗澡，饿着会掉心情
 - 商店：7 种食物、5 种玩具、9 件服饰，积分兑换
-- 数据：全部存在手机本地，支持导出 / 导入备份
+- 数据：全部存在手机本地，支持导出 / 导入备份与历史快照
 
-安装：下载下方 `FocusPet-v1.0.apk` → 点击安装 → 允许「未知来源」→ 首次启动允许通知权限。
-环境：Android 7.0+（minSdk 24），约 166 KB，无需联网。
+安装：下载下方 `FocusPet-v1.1.apk` → 点击安装 → 允许「未知来源」→ 首次启动允许通知权限。
+环境：Android 7.0+（minSdk 24），约 290 KB，无需联网。
 """
 
 
