@@ -4158,10 +4158,10 @@ function renderFocusMeta() {
     const m = upcomingMode();
     nx.textContent = T('focus.fmNextVal', { name: modeName(m), n: S.settings[m] });
   }
-  // 今天还没有番茄：给一句说明 + 一个下一步，别让进度区空着
+  // 今天还没有番茄：给一句说明 + 一个下一步，别让进度区空着（正在计时 / 暂停时不用催）
   const fe = $('#focusEmpty');
   if (fe) {
-    if (done > 0) fe.hidden = true;
+    if (done > 0 || S.timer.running || S.timer.remain < sessTotal(S.timer)) fe.hidden = true;
     else {
       const key = T('empty.focus');
       if (fe.dataset.k !== key) {
